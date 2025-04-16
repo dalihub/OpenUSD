@@ -7,8 +7,8 @@ License:    Modified Apache 2.0 License
 Source0:    %{name}-%{version}.tar.gz
 Source1:    %{name}.manifest
 
-Requires:       libtbb
-BuildRequires:  libtbb-devel
+ExcludeArch: riscv64
+BuildRequires:  pkgconfig(libtbb)
 BuildRequires:  cmake
 BuildRequires:  pkgconfig
 BuildRequires:  gawk
