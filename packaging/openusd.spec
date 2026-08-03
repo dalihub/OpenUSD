@@ -80,12 +80,9 @@ pushd %{_builddir}/%{name}-%{version}
 /usr/lib/usd/ndr/resources/plugInfo.json
 /usr/lib/usd/plugInfo.json
 /usr/lib/usd/sdf/resources/plugInfo.json
-/usr/lib/usd/usd/resources/codegenTemplates/api.h
 /usr/lib/usd/usd/resources/codegenTemplates/plugInfo.json
 /usr/lib/usd/usd/resources/codegenTemplates/schemaClass.cpp
-/usr/lib/usd/usd/resources/codegenTemplates/schemaClass.h
 /usr/lib/usd/usd/resources/codegenTemplates/tokens.cpp
-/usr/lib/usd/usd/resources/codegenTemplates/tokens.h
 /usr/lib/usd/usd/resources/codegenTemplates/wrapSchemaClass.cpp
 /usr/lib/usd/usd/resources/codegenTemplates/wrapTokens.cpp
 /usr/lib/usd/usd/resources/generatedSchema.usda
@@ -105,6 +102,9 @@ pushd %{_builddir}/%{name}-%{version}
 %manifest %{name}.manifest
 %license LICENSE.txt
 %{_includedir}/*
+/usr/lib/usd/usd/resources/codegenTemplates/api.h
+/usr/lib/usd/usd/resources/codegenTemplates/schemaClass.h
+/usr/lib/usd/usd/resources/codegenTemplates/tokens.h
 /usr/cmake/pxrTargets-release.cmake
 /usr/cmake/pxrTargets.cmake
 /usr/plugin/usd/plugInfo.json
