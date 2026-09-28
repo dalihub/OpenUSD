@@ -63,7 +63,7 @@ cmake -DPXR_ENABLE_PYTHON_SUPPORT=OFF \
 %{__make} %{?jobs:-j%jobs}
 
 %install
-pushd %{_builddir}/%{name}-%{version}
+cd %{_builddir}/%{name}-%{version}
 %make_install
 
 %post
