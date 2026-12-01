@@ -22,6 +22,8 @@
 // language governing permissions and limitations under the Apache License.
 //
 #include "pxr/usd/usdGeom/pointInstancer.h"
+#include "instancerExtentContext.h"
+#include "pxr/base/tf/scoped.h"
 #include "pxr/usd/usd/schemaRegistry.h"
 #include "pxr/usd/usd/typed.h"
 
@@ -957,6 +959,11 @@ UsdGeomPointInstancer::_DoComputeInstanceTransformsAtTime(
 
     size_t numInstances = protoIndices.size();
 
+    if ((!scales.empty() && scales.size() < numInstances) ||
+        (!orientations.empty() && orientations.size() < numInstances)) {
+        return false;
+    }
+
     const double timeCodesPerSecond = stage->GetTimeCodesPerSecond();
     const double velocityTimeDelta = UsdGeom_CalculateTimeDelta(
                                       time,
@@ -1169,6 +1176,9 @@ UsdGeomPointInstancer::_ComputeExtentAtTimePreamble(
     return true;
 }
 
+thread_local UsdGeom_InstancerExtentFrame *
+UsdGeom_InstancerExtentFrame::current = nullptr;
+
 bool
 UsdGeomPointInstancer::_ComputeExtentFromTransforms(
     VtVec3fArray* extent,
@@ -1184,6 +1194,19 @@ UsdGeomPointInstancer::_ComputeExtentFromTransforms(
 
     UsdStageWeakPtr stage = GetPrim().GetStage();
     
+    using Frame = UsdGeom_InstancerExtentFrame;
+    for (Frame *p = Frame::current; p; p = p->parent) {
+        if (p->prim == GetPrim() && p->time == time) {
+            for (Frame *f = Frame::current; f; f = f->parent) {
+                f->cyclic.store(true, std::memory_order_relaxed);
+            }
+            TF_WARN("Cyclic prototype bounds at <%s>", GetPrim().GetPath().GetText());
+            return false;
+        }
+    }
+    Frame frame{GetPrim(), time, Frame::current};
+    TfScopedVar<Frame*> scope(Frame::current, &frame);
+
     if (protoIndices.size() <= protoPaths.size()) {
         TF_DEBUG(USDGEOM_BBOX).Msg("Number of prototypes (%zu) is >= number"
             "of instances (%zu). May be inefficient.", protoPaths.size(), 
@@ -1204,6 +1227,9 @@ UsdGeomPointInstancer::_ComputeExtentFromTransforms(
         const UsdPrim& protoPrim = stage->GetPrimAtPath(protoPath);
         const GfBBox3d protoBounds = 
                 bboxCache.ComputeUntransformedBound(protoPrim);
+        if (frame.cyclic.load(std::memory_order_relaxed)) {
+            return false;
+        }
         protoUntransformedBounds.push_back(protoBounds);
     }
 

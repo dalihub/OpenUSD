@@ -577,8 +577,8 @@ private:
         const std::string &instanceName);
 
     void _AddOrComposeProperty(
-        const TfToken &propName,
-        const _LayerAndPath &layerAndPath);
+        const TfToken &propName, const _LayerAndPath &layerAndPath,
+        const SdfLayer *weakerComposedLayer);
 
     SdfPropertySpecHandle _FindOrCreatePropertySpecForComposition(
         const TfToken &propName,

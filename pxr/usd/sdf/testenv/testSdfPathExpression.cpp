@@ -471,6 +471,19 @@ TestErrors()
 int
 main(int argc, char **argv)
 {
+    {
+        using E = SdfPathExpression;
+        E expected("/A");
+        std::string text = "/A";
+        for (int i = 0; i < 48; ++i) {
+            std::string part = "/B" + std::to_string(i);
+            expected = E::MakeOp(E::Union, std::move(expected), E(part));
+            text += " + " + part;
+        }
+        TF_AXIOM(E(text) == expected);
+        TF_AXIOM(E("(" + text + ") & /A") ==
+                 E::MakeOp(E::Intersection, std::move(expected), E("/A")));
+    }
     TestBasics();
     TestSearch();
     TestErrors();

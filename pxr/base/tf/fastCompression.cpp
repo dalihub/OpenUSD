@@ -31,6 +31,7 @@
 #include "pxrLZ4/lz4.h"
 
 #include <algorithm>
+#include <climits>
 #include <cstring>
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -110,11 +111,25 @@ TfFastCompression::DecompressFromBuffer(
     size_t compressedSize, size_t maxOutputSize)
 {
     // Check first byte for # chunks.
-    int nChunks = *compressed++;
+    if (compressedSize == 0) {
+        TF_RUNTIME_ERROR("Missing compressed buffer header");
+        return 0;
+    }
+    const unsigned int nChunks = static_cast<unsigned char>(*compressed++);
+    --compressedSize;
+    if (nChunks > 127) {
+        TF_RUNTIME_ERROR("Invalid compressed chunk count");
+        return 0;
+    }
     if (nChunks == 0) {
         // Just one.
+        if (compressedSize > static_cast<size_t>(INT_MAX)) {
+            TF_RUNTIME_ERROR("Invalid compressed block size");
+            return 0;
+        }
         int nDecompressed = LZ4_decompress_safe(
-            compressed, output, compressedSize-1, maxOutputSize);
+            compressed, output, compressedSize,
+            std::min<size_t>(maxOutputSize, LZ4_MAX_INPUT_SIZE));
         if (nDecompressed < 0) {
             TF_RUNTIME_ERROR("Failed to decompress data, possibly corrupt? "
                              "LZ4 error code: %d", nDecompressed);
@@ -124,10 +139,20 @@ TfFastCompression::DecompressFromBuffer(
     } else {
         // Do each chunk.
         size_t totalDecompressed = 0;
-        for (int i = 0; i != nChunks; ++i) {
+        for (unsigned int i = 0; i != nChunks; ++i) {
+            if (compressedSize < sizeof(int32_t)) {
+                TF_RUNTIME_ERROR("Missing compressed chunk size");
+                return 0;
+            }
             int32_t chunkSize = 0;
             std::memcpy(&chunkSize, compressed, sizeof(chunkSize));
             compressed += sizeof(chunkSize);
+            compressedSize -= sizeof(chunkSize);
+            if (chunkSize <= 0 || static_cast<size_t>(chunkSize) > compressedSize) {
+                TF_RUNTIME_ERROR("Invalid compressed chunk size");
+                return 0;
+            }
+            compressedSize -= chunkSize;
             int nDecompressed = LZ4_decompress_safe(
                 compressed, output, chunkSize,
                 std::min<size_t>(LZ4_MAX_INPUT_SIZE, maxOutputSize));

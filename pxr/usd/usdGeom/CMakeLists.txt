@@ -66,6 +66,9 @@ pxr_library(usdGeom
     PYTHON_CPPFILES
         moduleDeps.cpp
 
+    PRIVATE_HEADERS
+        instancerExtentContext.h
+
     PRIVATE_CLASSES
         samplingUtils
 

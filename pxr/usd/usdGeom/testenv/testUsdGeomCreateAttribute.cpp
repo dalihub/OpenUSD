@@ -25,6 +25,7 @@
 #include "pxr/pxr.h"
 #include "pxr/usd/usdGeom/cube.h"
 #include "pxr/usd/usdGeom/xform.h"
+#include "pxr/usd/usdGeom/primvar.h"
 #include "pxr/usd/usd/stage.h"
 #include "pxr/usd/sdf/layer.h"
 #include "pxr/base/vt/value.h" 
@@ -112,5 +113,16 @@ TestPrim()
 int main()
 {
     TestPrim();
+
+    VtValue data(VtIntArray{1, 2, 3, 4});
+    VtValue flat;
+    TF_AXIOM(UsdGeomPrimvar::ComputeFlattened(
+        &flat, data, VtIntArray{1, 0}, 2, nullptr));
+    TF_AXIOM(flat == VtValue(VtIntArray{3, 4, 1, 2}));
+    std::string reason;
+    TF_AXIOM(!UsdGeomPrimvar::ComputeFlattened(
+        &flat, data, VtIntArray{2}, 2, &reason));
+    TF_AXIOM(!reason.empty());
+    TF_AXIOM(flat == VtValue(VtIntArray{3, 4, 1, 2}));
 }
 

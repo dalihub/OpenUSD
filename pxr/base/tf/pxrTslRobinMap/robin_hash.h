@@ -1528,6 +1528,7 @@ class robin_hash : private Hash, private KeyEqual, private GrowthPolicy {
       m_buckets_data.resize(m_bucket_count);
       m_buckets = m_buckets_data.data();
 
+      size_type occupied = 0;
       for (bucket_entry& bucket : m_buckets_data) {
         const distance_type dist_from_ideal_bucket =
             deserialize_value<std::int16_t>(deserializer);
@@ -1539,12 +1540,16 @@ class robin_hash : private Hash, private KeyEqual, private GrowthPolicy {
             truncated_hash = deserialize_value<std::uint32_t>(deserializer);
           }
 
+          ++occupied;
           bucket.set_value_of_empty_bucket(
               dist_from_ideal_bucket, truncated_hash,
               deserialize_value<value_type>(deserializer));
         }
       }
 
+      if (occupied != m_nb_elements || (occupied && occupied == m_bucket_count)) {
+        PXR_TSL_RH_THROW_OR_TERMINATE(std::runtime_error, "Invalid serialized bucket occupancy");
+      }
       if (!m_buckets_data.empty()) {
         m_buckets_data.back().set_as_last_bucket();
       }

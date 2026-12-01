@@ -79,7 +79,7 @@ SdfData::MoveSpec(const SdfPath &oldPath,
     if (!TF_VERIFY(inserted)) {
         return;
     }
-    _data.erase(old);
+    _data.erase(oldPath);
 }
 
 SdfSpecType
@@ -164,6 +164,31 @@ SdfData::HasSpecAndField(
     return false;
 }
 
+size_t
+SdfData::_SpecData::Find(const TfToken &field) const
+{
+    if (index) {
+        const auto i = index->find(field);
+        return i == index->end() ? fields.size() : i->second;
+    }
+    for (size_t i = 0; i < fields.size(); ++i) {
+        if (fields[i].first == field) {
+            return i;
+        }
+    }
+    return fields.size();
+}
+
+void
+SdfData::_SpecData::Reindex()
+{
+    auto rebuilt = std::make_unique<FieldIndex>();
+    for (size_t i = 0; i < fields.size(); ++i) {
+        rebuilt->emplace(fields[i].first, i);
+    }
+    index = std::move(rebuilt);
+}
+
 const VtValue*
 SdfData::_GetSpecTypeAndFieldValue(const SdfPath& path,
                                    const TfToken& field,
@@ -176,10 +201,9 @@ SdfData::_GetSpecTypeAndFieldValue(const SdfPath& path,
     else {
         const _SpecData &spec = i->second;
         *specType = spec.specType;
-        for (auto const &f: spec.fields) {
-            if (f.first == field) {
-                return &f.second;
-            }
+        const size_t j = spec.Find(field);
+        if (j < spec.fields.size()) {
+            return &spec.fields[j].second;
         }
     }
     return nullptr;
@@ -192,10 +216,9 @@ SdfData::_GetFieldValue(const SdfPath &path,
     _HashTable::const_iterator i = _data.find(path);
     if (i != _data.end()) {
         const _SpecData & spec = i->second;
-        for (auto const &f: spec.fields) {
-            if (f.first == field) {
-                return &f.second;
-            }
+        const size_t j = spec.Find(field);
+        if (j < spec.fields.size()) {
+            return &spec.fields[j].second;
         }
     }
     return nullptr;
@@ -208,10 +231,9 @@ SdfData::_GetMutableFieldValue(const SdfPath &path,
     _HashTable::iterator i = _data.find(path);
     if (i != _data.end()) {
         _SpecData &spec = i->second;
-        for (size_t j=0, jEnd = spec.fields.size(); j != jEnd; ++j) {
-            if (spec.fields[j].first == field) {
-                return &spec.fields[j].second;
-            }
+        const size_t j = spec.Find(field);
+        if (j < spec.fields.size()) {
+            return &spec.fields[j].second;
         }
     }
     return NULL;
@@ -267,16 +289,25 @@ SdfData::_GetOrCreateFieldValue(const SdfPath &path,
     }
 
     _SpecData &spec = i->second;
-    for (auto &f: spec.fields) {
-        if (f.first == field) {
-            return &f.second;
-        }
+    const size_t j = spec.Find(field);
+    if (j < spec.fields.size()) {
+        return &spec.fields[j].second;
     }
 
     spec.fields.emplace_back(std::piecewise_construct,
                              std::forward_as_tuple(field),
                              std::forward_as_tuple());
 
+    if (spec.index) {
+        try {
+            spec.index->emplace(field, j);
+        } catch (...) {
+            spec.fields.pop_back();
+            throw;
+        }
+    } else if (spec.fields.size() == 32) {
+        spec.Reindex();
+    }
     return &spec.fields.back().second;
 }
 
@@ -292,6 +323,12 @@ SdfData::Erase(const SdfPath &path, const TfToken & field)
     for (size_t j=0, jEnd = spec.fields.size(); j != jEnd; ++j) {
         if (spec.fields[j].first == field) {
             spec.fields.erase(spec.fields.begin()+j);
+            if (spec.index) {
+                spec.index->erase(field);
+                for (size_t k = j; k < spec.fields.size(); ++k) {
+                    spec.index->find(spec.fields[k].first)->second = k;
+                }
+            }
             return;
         }
     }

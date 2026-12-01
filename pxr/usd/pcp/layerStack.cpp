@@ -294,6 +294,8 @@ Pcp_ComputeRelocationsForLayerStack(
             // Check for ancestral relocations.  The source path may have
             // ancestors that were themselves the target of an ancestral
             // relocate.
+            SdfPathSet followedTargets;
+            bool cyclic = false;
             for (SdfPath p = source; !p.IsEmpty(); p = p.GetParentPath()) {
                 // We rely on the fact that relocatesPerPrim is stored
                 // and traversed in namespace order to ensure that we
@@ -304,12 +306,20 @@ Pcp_ComputeRelocationsForLayerStack(
                 if (i != relocatesTargetToSource->end()) {
                     // Ancestral source path p was itself a relocation
                     // target.  Follow back to the ancestral source.
+                    if (!followedTargets.insert(p).second) {
+                        cyclic = true;
+                        break;
+                    }
                     source = source.ReplacePrefix(i->first, i->second);
                     // Continue the traversal at the ancestral source.
                     p = i->second;
                 }
             }
 
+            if (cyclic) {
+                TF_WARN("Ignoring cyclic relocation for <%s>", target.GetText());
+                continue;
+            }
             // Establish a bi-directional mapping: source <-> target.
             (*relocatesTargetToSource)[target] = source;
             (*relocatesSourceToTarget)[source] = target;
@@ -931,7 +941,7 @@ PcpLayerStack::_Compute(const std::string &fileFormatTarget,
                 _BuildLayerStack(_identifier.sessionLayer, sessionLayerOffset,
                                  sessionTcps,
                                  _identifier.pathResolverContext, layerArgs,
-                                 std::string(), mutedLayers, &seenLayers, 
+                                 std::string(), mutedLayers, UINT16_MAX, &seenLayers,
                                  &errors);
 
             // Get the session owner.
@@ -964,7 +974,7 @@ PcpLayerStack::_Compute(const std::string &fileFormatTarget,
     _layerTree =
         _BuildLayerStack(_identifier.rootLayer, rootLayerOffset, rootTcps,
                          _identifier.pathResolverContext, layerArgs, 
-                         sessionOwner, mutedLayers, &seenLayers, &errors);
+                         sessionOwner, mutedLayers, size_t(UINT16_MAX) + 1, &seenLayers, &errors);
 
     // Update layer-stack-to-layer maps in the registry, if we're installed in a
     // registry.
@@ -988,6 +998,7 @@ PcpLayerStack::_BuildLayerStack(
     const SdfLayer::FileFormatArguments & defaultLayerArgs,
     const std::string & sessionOwner,
     const Pcp_MutedLayers & mutedLayers, 
+    size_t layerLimit,
     SdfLayerHandleSet *seenLayers,
     PcpErrorVector *errors)
 {
@@ -1115,7 +1126,8 @@ PcpLayerStack::_BuildLayerStack(
         }
 
         // Check sublayer offset.
-        SdfLayerOffset sublayerOffset = sublayerOffsets[i];
+        SdfLayerOffset sublayerOffset =
+            i < sublayerOffsets.size() ? sublayerOffsets[i] : SdfLayerOffset();
         if (!sublayerOffset.IsValid()
             || !sublayerOffset.GetInverse().IsValid()) {
             // Report error, but continue with an identity layer offset.
@@ -1172,11 +1184,21 @@ PcpLayerStack::_BuildLayerStack(
     //      can preorder traverse it to collect the layers and offsets.
     SdfLayerTreeHandleVector subtrees;
     TF_FOR_ALL(i, sublayerInfo) {
+        if (_layers.size() >= layerLimit) {
+            if (errors->empty() ||
+                errors->back()->errorType != PcpErrorType_IndexCapacityExceeded) {
+                auto err = PcpErrorCapacityExceeded::New(
+                    PcpErrorType_IndexCapacityExceeded);
+                err->rootSite = PcpSite(_identifier, SdfPath::AbsoluteRootPath());
+                errors->push_back(err);
+            }
+            break;
+        }
         if (SdfLayerTreeHandle subtree =
             _BuildLayerStack(i->layer, i->offset, i->timeCodesPerSecond,
                              pathResolverContext,
                              defaultLayerArgs, sessionOwner, 
-                             mutedLayers, seenLayers, errors)) {
+                             mutedLayers, layerLimit, seenLayers, errors)) {
             subtrees.push_back(subtree);
         }
     }

@@ -83,61 +83,25 @@ _Canonicalize(PairIter &begin, PairIter &end)
 {
     TRACE_FUNCTION();
 
-    for (PairIter i = begin; i != end; /* increment below */) {
-        bool redundant = false;
-
-        // Check for trivial dupes before doing further work.
-        for (PairIter j = begin; j != i; ++j) {
-            if (*i == *j) {
-                redundant = true;
-                break;
-            }
-        }
-
-        // Find the closest enclosing mapping.  If the trailing name
-        // components do not match, this pair cannot be redundant.
-        if (!redundant && i->first.GetNameToken() == i->second.GetNameToken()) {
-            // The tail component matches.  Walk up the prefixes.
-            for (SdfPath source = i->first, target = i->second;
-                 !source.IsEmpty() && !target.IsEmpty()
-                 && !redundant;
-                 source = source.GetParentPath(),
-                 target = target.GetParentPath())
-            {
-                // Check for a redundant mapping.
-                for (PairIter j = begin; j != end; ++j)
-                {
-                    // *j makes *i redundant if *j maps source to target.
-                    if (i != j && j->first == source && j->second == target) {
-                        // Found the closest enclosing mapping, *j.
-                        // It means *i is the same as *j plus the addition
-                        // of an identical series of path components on both
-                        // the source and target sides -- which we verified
-                        // as we peeled off trailing path components to get
-                        // here.
-                        redundant = true;
-                        break;
-                    }
-                }
-                if (source.GetNameToken() != target.GetNameToken()) {
-                    // The trailing name components do not match,
-                    // so this pair cannot be redundant.
-                    break;
-                }
-            }
-        }
-
-        if (redundant) {
-            // Entries are not sorted yet so swap to back for O(1) erase.
-            std::swap(*i, *(end-1));
-            --end;
-        } else {
-            ++i;
-        }
-    }
-
-    // Final sort to canonical order.
     std::sort(begin, end, _PathPairOrder());
+    end = std::unique(begin, end);
+    if (end - begin > 1) {
+        const std::vector<PcpMapFunction::PathPair> pairs(begin, end);
+        end = std::remove_if(begin, end, [&](const auto &pair) {
+            SdfPath source = pair.first, target = pair.second;
+            while (!source.IsEmpty() && !target.IsEmpty() &&
+                   source.GetNameToken() == target.GetNameToken()) {
+                source = source.GetParentPath();
+                target = target.GetParentPath();
+                if (!source.IsEmpty() && !target.IsEmpty() &&
+                    std::binary_search(pairs.begin(), pairs.end(),
+                        PcpMapFunction::PathPair(source, target), _PathPairOrder())) {
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
 
     bool hasRootIdentity = false;
     if (begin != end) {

@@ -29,7 +29,7 @@
 #include "pxr/base/tf/unicodeUtils.h"
 #include "pxr/usd/sdf/path.h"
 
-#include "pxr/base/tf/pxrPEGTL/pegtl.h"
+#include "pxr/usd/sdf/parserDepth.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -162,7 +162,7 @@ struct TargetPathOpen : PEGTL_NS::one<'['> {};
 struct TargetPathClose : PEGTL_NS::one<']'> {};
 
 template <class TargPath>
-struct BracketPath : PEGTL_NS::if_must<TargetPathOpen, TargPath, TargetPathClose> {};
+struct BracketPath : PEGTL_NS::if_must<TargetPathOpen, Sdf_NestedRule<TargPath>, TargetPathClose> {};
 
 struct RelationalAttributeName : PropertyName {};
 

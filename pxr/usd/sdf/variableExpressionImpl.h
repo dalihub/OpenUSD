@@ -115,6 +115,8 @@ public:
 private:
     const VtDictionary* _variables;
     std::unordered_set<std::string> _requestedVariables;
+    std::unordered_map<std::string, EvalResult> _evaluated;
+    size_t _remainingEvaluations = 65536;
     std::deque<std::string> _variableStack;
 };
 

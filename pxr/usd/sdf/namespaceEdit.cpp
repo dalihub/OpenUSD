@@ -177,6 +177,16 @@ private:
             return _originalPath;
         }
 
+        bool IsInSubtree(const _Node* root) const
+        {
+            for (const _Node* n = this; n; n = n->_parent) {
+                if (n == root) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         // Test if the node was removed.  This returns true for key nodes.
         bool IsRemoved() const
         {
@@ -521,7 +531,23 @@ SdfNamespaceEdit_Namespace::_Remove(const SdfPath& path, std::string* whyNot)
         return false;
     }
 
-    // Discard the node.
+    if (_fixBackpointers) {
+        for (auto i = _nodesWithPath.begin(); i != _nodesWithPath.end(); ) {
+            auto &nodes = i->second;
+            for (auto j = nodes.begin(); j != nodes.end(); ) {
+                if ((*j)->IsInSubtree(node)) {
+                    j = nodes.erase(j);
+                } else {
+                    ++j;
+                }
+            }
+            if (nodes.empty()) {
+                i = _nodesWithPath.erase(i);
+            } else {
+                ++i;
+            }
+        }
+    }
     delete node;
 
     // Fix backpointers.

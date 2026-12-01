@@ -320,8 +320,15 @@ TfGetBaseName(const string& fileName)
 #else
     const string::size_type i = fileName.rfind("/");
 #endif
-    if (i == fileName.size() - 1)    // ends in directory delimiter
-        return TfGetBaseName(fileName.substr(0, i));
+    if (i == fileName.size() - 1) {
+#if defined(ARCH_OS_WINDOWS)
+        const auto end = fileName.find_last_not_of("\\/");
+#else
+        const auto end = fileName.find_last_not_of('/');
+#endif
+        return end == string::npos ? string() :
+            TfGetBaseName(fileName.substr(0, end + 1));
+    }
 #if defined(ARCH_OS_WINDOWS)
     const std::wstring wfileName{ ArchWindowsUtf8ToUtf16(fileName) };
     LPWSTR result = PathFindFileNameW(wfileName.c_str());
@@ -998,6 +1005,16 @@ TfDoubleToString(
         /* decimal_in_shortest_high */ 15,
         /* max_leading_padding_zeroes_in_precision_mode */ 0,
         /* max_trailing_padding_zeroes_in_precision_mode */ 0);
+    // Retain support for 25-byte buffers when the actual spelling fits.
+    if (bufferSize == 25) {
+        char tmp[32];
+        pxr_double_conversion::StringBuilder builder(tmp, sizeof(tmp));
+        if (!conv.ToShortest(val, &builder) || builder.position() >= bufferSize) {
+            return false;
+        }
+        std::strcpy(buffer, builder.Finalize());
+        return true;
+    }
     pxr_double_conversion::StringBuilder builder(buffer, bufferSize);
     // This should only fail if we provide an insufficient buffer.
     return conv.ToShortest(val, &builder);
@@ -1138,7 +1155,7 @@ TfEscapeString(const std::string &in)
 
     for (const char *c = in.c_str(); *c; ++c)
     {
-        if (*c != '\\') {
+        if (*c != '\\' || !c[1]) {
             *outp++ = *c;
             continue;
         }

@@ -31,7 +31,7 @@
 #include "pxr/base/tf/diagnostic.h"
 #include "pxr/base/vt/value.h"
 
-#include "pxr/base/tf/pxrPEGTL/pegtl.h"
+#include "pxr/usd/sdf/parserDepth.h"
 
 #include <memory>
 
@@ -257,13 +257,14 @@ struct PredAtom
     PredColonCall,
     PredParenCall,
     PredBareCall,
-    if_must<PredOpenGroup, OptSpaced<PredExpr>, PredCloseGroup>
+    if_must<PredOpenGroup, OptSpaced<Sdf_NestedRule<PredExpr>>, PredCloseGroup>
     >
 {};
 
 struct PredFactor : seq<opt<OptSpaced<list<NotKW, plus<blank>>>>, PredAtom> {};
 struct PredOperator : sor<OptSpaced<AndKW>, OptSpaced<OrKW>, ImpliedAnd> {};
-struct PredExpr : LookaheadList<PredFactor, PredOperator> {};
+struct PredExpr : seq<PredFactor, star<at<PredOperator, sor<identifier_first, one<'('>>>,
+    PredOperator, PredFactor>> {};
 
 // Actions ///////////////////////////////////////////////////////////////
 

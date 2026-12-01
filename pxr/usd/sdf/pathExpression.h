@@ -573,6 +573,7 @@ private:
         swap(lt, rt);
     }
 
+    friend struct Sdf_PathExprBuilder;
     std::vector<Op> _ops;
     std::vector<ExpressionReference> _refs;
     std::vector<PathPattern> _patterns;

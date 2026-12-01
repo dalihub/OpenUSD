@@ -229,45 +229,54 @@ UsdRelationship::_GetForwardedTargetsImpl(SdfPathSet* visited,
                                           bool *foundAnyErrors,
                                           bool includeForwardingRels) const
 {
-    SdfPathVector curTargets;
-    // Get the targets for this relationship first.
-    const bool foundTargets = 
-        _GetTargets(SdfSpecTypeRelationship, &curTargets, foundAnyErrors);
-    // If there are no targets we can just return the return value of 
-    // _GetTargets. Note that this may be true if there are explicit opinions 
-    // that make the targets empty.
-    if (curTargets.empty()) {
-        return foundTargets;
-    }
-
-    // We'll only return success if this relationship provides a target to the
-    // list or one of its forwarded relationships returns success (which could
-    // be because of a explicit empty opinion)
+    struct Frame {
+        SdfPathVector paths;
+        size_t next = 0;
+        SdfPath forwardingTarget;
+    };
+    std::vector<Frame> stack;
     bool success = false;
-
-    // Process all targets at this relationship.
-    for (SdfPath const &target: curTargets) {
-        if (target.IsPrimPropertyPath()) {
-            // Resolve forwarding if this target points at a relationship.
-            if (UsdPrim prim = GetStage()->GetPrimAtPath(target.GetPrimPath())) {
-                if (UsdRelationship rel =
-                    prim.GetRelationship(target.GetNameToken())) {
-                    // Only do this rel if we've not yet seen it.
-                    if (visited->insert(rel.GetPath()).second) {
-                        success |= rel._GetForwardedTargetsImpl(
-                            visited, uniqueTargets, targets, foundAnyErrors,
-                            includeForwardingRels);
-                    }
-                    if (!includeForwardingRels)
-                        continue;
-                } 
-            }
-        }         
-        // If we're adding a target then this relationship is providing a 
-        // forwarded target opinion so we'll return success at the end.
+    auto push = [&](const UsdRelationship &rel, const SdfPath &after) {
+        Frame frame;
+        const bool found = rel._GetTargets(
+            SdfSpecTypeRelationship, &frame.paths, foundAnyErrors);
+        if (frame.paths.empty()) {
+            success |= found;
+        }
+        frame.forwardingTarget = after;
+        stack.push_back(std::move(frame));
+    };
+    auto append = [&](const SdfPath &p) {
         success = true;
-        if (uniqueTargets->insert(target).second)
-            targets->push_back(target);
+        if (uniqueTargets->insert(p).second) {
+            targets->push_back(p);
+        }
+    };
+    push(*this, SdfPath());
+    while (!stack.empty()) {
+        Frame &frame = stack.back();
+        if (frame.next == frame.paths.size()) {
+            if (!frame.forwardingTarget.IsEmpty()) {
+                append(frame.forwardingTarget);
+            }
+            stack.pop_back();
+            continue;
+        }
+        const SdfPath &target = frame.paths[frame.next++];
+        if (target.IsPrimPropertyPath()) {
+            if (UsdPrim prim = GetStage()->GetPrimAtPath(target.GetPrimPath())) {
+                if (UsdRelationship rel = prim.GetRelationship(target.GetNameToken())) {
+                    if (visited->insert(rel.GetPath()).second) {
+                        push(rel, includeForwardingRels ? target : SdfPath());
+                        continue;
+                    }
+                    if (!includeForwardingRels) {
+                        continue;
+                    }
+                }
+            }
+        }
+        append(target);
     }
 
     // foundAnyErrors is passed through every level of recursion so we don't 

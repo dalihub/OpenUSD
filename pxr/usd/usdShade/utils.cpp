@@ -125,20 +125,37 @@ UsdShadeUtils::GetFullName(const TfToken &baseName,
 constexpr unsigned int N = 5;
 typedef TfSmallVector<SdfPath, N> _SmallSdfPathVector;
 
+struct _ExpansionBudget {
+    SdfPathSet expanded;
+    size_t remaining = 65536;
+    bool exceeded = false;
+
+    bool Visit(const SdfPath &path, size_t edges) {
+        if (!expanded.insert(path).second) {
+            if (edges > remaining) {
+                exceeded = true;
+                return false;
+            }
+            remaining -= edges;
+        }
+        return true;
+    }
+};
+
 template <typename UsdShadeInOutput>
 bool
 _GetValueProducingAttributesRecursive(
     UsdShadeInOutput const & inoutput,
     _SmallSdfPathVector* foundAttributes,
     UsdShadeAttributeVector & attrs,
-    bool shaderOutputsOnly);
+    bool shaderOutputsOnly, _ExpansionBudget &budget);
 
 bool
 _FollowConnectionSourceRecursive(
     UsdShadeConnectionSourceInfo const & sourceInfo,
     _SmallSdfPathVector* foundAttributes,
     UsdShadeAttributeVector & attrs,
-    bool shaderOutputsOnly)
+    bool shaderOutputsOnly, _ExpansionBudget &budget)
 {
     if (sourceInfo.sourceType == UsdShadeAttributeType::Output) {
         UsdShadeOutput connectedOutput =
@@ -150,7 +167,7 @@ _FollowConnectionSourceRecursive(
             return _GetValueProducingAttributesRecursive(connectedOutput,
                                                          foundAttributes,
                                                          attrs,
-                                                         shaderOutputsOnly);
+                                                         shaderOutputsOnly, budget);
         }
     } else { // sourceType == UsdShadeAttributeType::Input
         UsdShadeInput connectedInput =
@@ -164,7 +181,7 @@ _FollowConnectionSourceRecursive(
             return _GetValueProducingAttributesRecursive(connectedInput,
                                                          foundAttributes,
                                                          attrs,
-                                                         shaderOutputsOnly);
+                                                         shaderOutputsOnly, budget);
         }
     }
 
@@ -177,7 +194,7 @@ _GetValueProducingAttributesRecursive(
     UsdShadeInOutput const & inoutput,
     _SmallSdfPathVector* foundAttributes,
     UsdShadeAttributeVector & attrs,
-    bool shaderOutputsOnly)
+    bool shaderOutputsOnly, _ExpansionBudget &budget)
 {
     if (!inoutput) {
         return false;
@@ -199,6 +216,9 @@ _GetValueProducingAttributesRecursive(
         UsdShadeConnectableAPI::GetConnectedSources(inoutput);
 
     if (!sourceInfos.empty()) {
+        if (!budget.Visit(thisAttrPath, sourceInfos.size())) {
+            return false;
+        }
         // Remember the path of this attribute, so that we do not visit it again
         // Since this a cycle protection we only need to do this if we have
         // valid connections
@@ -216,13 +236,16 @@ _GetValueProducingAttributesRecursive(
             // leading to the same attribute would trigger the cycle detection).
             // Since we want to avoid that copy we only do it in case of
             // multiple connections.
+            if (budget.exceeded) {
+                break;
+            }
             _SmallSdfPathVector localFoundAttrs = *foundAttributes;
 
             foundValidAttr |=
                 _FollowConnectionSourceRecursive(sourceInfo,
                                                  &localFoundAttrs,
                                                  attrs,
-                                                 shaderOutputsOnly);
+                                                 shaderOutputsOnly, budget);
         }
     } else if (!sourceInfos.empty()) {
         // Follow the one connection it until we reach an output attribute on an
@@ -231,7 +254,7 @@ _GetValueProducingAttributesRecursive(
                 _FollowConnectionSourceRecursive(sourceInfos[0],
                                                  foundAttributes,
                                                  attrs,
-                                                 shaderOutputsOnly);
+                                                 shaderOutputsOnly, budget);
     }
 
     // If our trace should accept attributes with authored values, check if this
@@ -260,12 +283,17 @@ UsdShadeUtils::GetValueProducingAttributes(UsdShadeInput const &input,
     // in an infinite loop, if the network contains a cycle.
     _SmallSdfPathVector foundAttributes;
 
+    _ExpansionBudget budget;
     UsdShadeAttributeVector valueAttributes;
     _GetValueProducingAttributesRecursive(input,
                                           &foundAttributes,
                                           valueAttributes,
-                                          shaderOutputsOnly);
+                                          shaderOutputsOnly, budget);
 
+    if (budget.exceeded) {
+        TF_WARN("Value-producing connection traversal exceeded its limit");
+        return {};
+    }
     return valueAttributes;
 }
 
@@ -280,12 +308,17 @@ UsdShadeUtils::GetValueProducingAttributes(UsdShadeOutput const &output,
     // in an infinite loop, if the network contains a cycle.
     _SmallSdfPathVector foundAttributes;
 
+    _ExpansionBudget budget;
     UsdShadeAttributeVector valueAttributes;
     _GetValueProducingAttributesRecursive(output,
                                           &foundAttributes,
                                           valueAttributes,
-                                          shaderOutputsOnly);
+                                          shaderOutputsOnly, budget);
 
+    if (budget.exceeded) {
+        TF_WARN("Value-producing connection traversal exceeded its limit");
+        return {};
+    }
     return valueAttributes;
 }
 

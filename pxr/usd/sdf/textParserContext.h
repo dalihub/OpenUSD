@@ -57,6 +57,17 @@ public:
     // Constructor.
     Sdf_TextParserContext();
     
+    template <class T, class Fn>
+    void MutateField(const TfToken &key, Fn mutate) {
+        if (VtValue *v = data->_GetOrCreateFieldValue(path, key)) {
+            if (!v->IsHolding<T>()) {
+                *v = VtValue(T());
+            }
+            v->UncheckedMutate<T>(mutate);
+        }
+    }
+
+    std::string primTypeName;
     std::string magicIdentifierToken;
     std::string versionString;
     std::string fileContext;

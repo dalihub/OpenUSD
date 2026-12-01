@@ -69,11 +69,14 @@ UsdShadeShaderDefParserPlugin::Parse(
     const std::string &rootLayerPath = discoveryResult.resolvedUri;
 
     SdfLayerRefPtr rootLayer = SdfLayer::FindOrOpen(rootLayerPath);
+    if (!rootLayer) {
+        return NdrParserPlugin::GetInvalidNode(discoveryResult);
+    }
     UsdStageRefPtr stage = 
         UsdShadeShaderDefParserPlugin::_cache.FindOneMatching(rootLayer);
-    if (!stage) {
+    const bool needsCaching = !stage;
+    if (needsCaching) {
         stage = UsdStage::Open(rootLayer);
-        UsdShadeShaderDefParserPlugin::_cache.Insert(stage);
     }
 
     if (!stage) {
@@ -116,6 +119,10 @@ UsdShadeShaderDefParserPlugin::Parse(
             "definition file '%s'", nodeUriAssetPath.GetAssetPath().c_str(), 
             rootLayerPath.c_str());
         return NdrParserPlugin::GetInvalidNode(discoveryResult);
+    }
+
+    if (needsCaching) {
+        _cache.Insert(stage);
     }
 
     return NdrNodeUniquePtr(new SdrShaderNode(

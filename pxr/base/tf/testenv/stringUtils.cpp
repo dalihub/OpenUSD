@@ -621,6 +621,11 @@ TestGetXmlEscapedString()
 static bool
 Test_TfStringUtils()
 {
+    TF_AXIOM(TfGetBaseName("assets/models///") == "models");
+    TF_AXIOM(TfEscapeString("path\\") == "path\\");
+    char buf[25];
+    TF_AXIOM(TfDoubleToString(12.5, buf, sizeof(buf), false));
+    TF_AXIOM(std::string(buf) == "12.5");
     return TestNumbers() && TestPreds() && TestStrings() && TestTokens() &&
            TestGetXmlEscapedString();
 }

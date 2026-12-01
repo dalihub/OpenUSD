@@ -102,7 +102,7 @@ size_t
 ArInMemoryAsset::Read(
     void* buffer, size_t count, size_t offset) const
 {
-    if (offset + count > _bufferSize) {
+    if (offset > _bufferSize || count > _bufferSize - offset) {
         return 0;
     }
 

@@ -94,6 +94,20 @@ pxr_library(usdSkel
         images/unboundedInterpolationExample.svg
 )
    
+pxr_build_test(testUsdSkelPackedShapeTable
+    LIBRARIES
+        usdSkel
+        usdGeom
+        usd
+    CPPFILES
+        testenv/testUsdSkelPackedShapeTable.cpp
+)
+
+pxr_register_test(testUsdSkelPackedShapeTable
+    COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testUsdSkelPackedShapeTable"
+    EXPECTED_RETURN_CODE 0
+)
+
 pxr_test_scripts(
     testenv/testUsdSkelAnimMapper.py
     testenv/testUsdSkelAnimQuery.py 

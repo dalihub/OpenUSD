@@ -648,7 +648,7 @@ UsdShadeMaterialBindingAPI::BindingsAtPrim::BindingsAtPrim(
 
     // If the direct-binding points to an empty material path then clear it.
     if (directBinding && directBinding->GetMaterialPath().IsEmpty()) {
-        directBinding.release();
+        directBinding.reset();
     }
 
     // Check if there are any collection-based binding relationships 
@@ -709,9 +709,9 @@ UsdShadeMaterialBindingAPI::GetResolvedTargetPathFromBindingRel(
     SdfPathVector targetPaths;
     bindingRel.GetForwardedTargets(&targetPaths);
 
-    return 
-        UsdShadeMaterialBindingAPI::CollectionBinding::IsCollectionBindingRel(
-                bindingRel) ? targetPaths[1] : targetPaths[0];
+    const size_t index =
+        CollectionBinding::IsCollectionBindingRel(bindingRel) ? 1 : 0;
+    return index < targetPaths.size() ? targetPaths[index] : SdfPath();
 }
 
 UsdShadeMaterial 

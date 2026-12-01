@@ -248,6 +248,9 @@ _ComputeVaryingDataSize(const UsdGeomBasisCurves &basisCurves,
     TfToken basis;
     basisCurves.GetBasisAttr().Get(&basis, frame);
     size_t vstep = _GetVStepForBasis(basis);
+    if (vstep == 0) {
+        return 0;
+    }
 
     if (curvesType == UsdGeomTokens->cubic) {
         // While the minimum vertex count is 2 for pinned cubic curves and 4

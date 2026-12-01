@@ -15,6 +15,7 @@
 #ifndef RAPIDJSON_WRITER_H_
 #define RAPIDJSON_WRITER_H_
 
+#include <limits>
 #include "stream.h"
 #include "internal/clzll.h"
 #include "internal/meta.h"
@@ -388,10 +389,10 @@ protected:
 #undef Z16
         };
 
-        if (TargetEncoding::supportUnicode)
-            PutReserve(*os_, 2 + length * 6); // "\uxxxx..."
-        else
-            PutReserve(*os_, 2 + length * 12);  // "\uxxxx\uyyyy..."
+        const size_t maxEscape = TargetEncoding::supportUnicode ? 6 : 12;
+        if (length > ((std::numeric_limits<size_t>::max)() - 2) / maxEscape)
+            return false;
+        PutReserve(*os_, 2 + static_cast<size_t>(length) * maxEscape);
 
         PutUnsafe(*os_, '\"');
         GenericStringStream<SourceEncoding> is(str);

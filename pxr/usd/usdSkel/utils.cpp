@@ -1058,6 +1058,12 @@ _ExpandConstantArray(T* array, size_t size)
         array->clear();
     } else {
         size_t numInfluencesPerComponent = array->size();
+        if (!numInfluencesPerComponent) {
+            return true;
+        }
+        if (size > array->max_size() / numInfluencesPerComponent) {
+            return false;
+        }
         array->resize(numInfluencesPerComponent*size);
 
         auto* data = array->data();
@@ -2153,7 +2159,9 @@ _SkinFaceVaryingNormals(const TfToken& skinningMethod,
         return false;
     }
 
-    if (jointIndices.size() % numInfluencesPerPoint != 0) {
+    if (numInfluencesPerPoint <= 0 ||
+        (!normals.empty() && jointIndices.empty()) ||
+        jointIndices.size() % numInfluencesPerPoint != 0) {
         TF_WARN("Size of jointIndices [%zu] is not a multiple of "
                 "numInfluencesPerPoint [%d]",
                 jointIndices.size(), numInfluencesPerPoint);

@@ -24,6 +24,8 @@
 #include "pxr/pxr.h"
 #include "pxr/usd/sdf/attributeSpec.h"
 #include "pxr/usd/sdf/layer.h"
+#include "pxr/usd/sdf/copyUtils.h"
+#include "pxr/usd/sdf/data.h"
 #include "pxr/usd/sdf/notice.h"
 #include "pxr/usd/sdf/path.h"
 #include "pxr/usd/sdf/payload.h"
@@ -522,6 +524,31 @@ _TestSdfMapEditorProxyOperators()
 int
 main(int argc, char **argv)
 {
+    // Preserve ordered fields across indexing, erase and a spec move.
+    SdfDataRefPtr data = TfCreateRefPtr(new SdfData);
+    const SdfPath src("/Source"), dst("/Moved");
+    data->CreateSpec(src, SdfSpecTypePrim);
+    TfTokenVector keys;
+    for (int i = 0; i != 40; ++i) {
+        keys.emplace_back("field" + std::to_string(i));
+        data->Set(src, keys.back(), VtValue(i));
+    }
+    data->Erase(src, keys.at(4));
+    keys.erase(keys.begin() + 4);
+    data->MoveSpec(src, dst);
+    TF_AXIOM(data->List(dst) == keys);
+    TF_AXIOM(data->Get(dst, keys.back()) == VtValue(39));
+
+    auto layer = SdfLayer::CreateAnonymous();
+    SdfCreatePrimInLayer(layer, SdfPath("/Source/Child"));
+    TF_AXIOM(SdfCopySpec(layer, src, layer, SdfPath("/Source/Copy")));
+    TF_AXIOM(layer->HasSpec(SdfPath("/Source/Copy/Child")));
+    TF_AXIOM(!layer->HasSpec(SdfPath("/Source/Copy/Copy")));
+    auto original = layer->GetPrimAtPath(SdfPath("/Source/Copy/Child"));
+    original->SetDocumentation("original child");
+    TF_AXIOM(SdfCopySpec(layer, src, layer, SdfPath("/Source/Copy")));
+    const auto nested = layer->GetPrimAtPath(SdfPath("/Source/Copy/Copy/Child"));
+    TF_AXIOM(nested && nested->GetDocumentation() == "original child");
     _TestSdfLayerDictKeyOps();
     _TestSdfLayerTimeSampleValueType();
     _TestSdfLayerTransferContents();

@@ -227,6 +227,13 @@ static GfVec4d _PiShift(
     GfVec4d result(attempt);
     for (int i = 0; i < 4; i++)
     {
+        // Reduce distant angles in constant time, keeping the usual small
+        // corrections and their rounding behavior below.
+        if (std::abs(result[i] - hint[i]) > 2048.0 * M_PI) {
+            result[i] = hint[i] + std::remainder(
+                std::remainder(result[i], 2.0 * M_PI) -
+                std::remainder(hint[i], 2.0 * M_PI), 2.0 * M_PI);
+        }
         while (result[i] > hint[i] + M_PI) {
             result[i] -= 2.0 * M_PI;
         }

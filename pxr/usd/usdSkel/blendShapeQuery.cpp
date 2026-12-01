@@ -30,7 +30,11 @@
 #include "pxr/usd/usdSkel/bindingAPI.h"
 #include "pxr/usd/usdSkel/utils.h"
 
+#include "pxr/base/tf/envSetting.h"
+#include "pxr/usd/usdGeom/pointBased.h"
+
 #include <algorithm>
+#include <limits>
 
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -512,37 +516,44 @@ _ComputeRangesFromCounts(const TfSpan<const unsigned>& counts,
 }
 
 
-/// Compute an upper bound on the number of points needed for a set of shapes.
-/// Note that his may not be the actual point count; it is only a point count
-/// sufficient to satisfy the given shapes.
-size_t
-_ComputeApproximateNumPointsForShapes(
-    const std::vector<VtIntArray>& indicesPerBlendShape,
-    const std::vector<VtVec3fArray>& offsetsPerSubShape)
+TF_DEFINE_ENV_SETTING(USDSKEL_MAX_SPARSE_TABLE_MIB, 256,
+    "Maximum total MiB for the per-point tables and packed sparse offsets.");
+
+// Packing has no time argument. A point may belong to either the default
+// topology or an authored time sample. Stop at the first one that fits.
+bool
+_SparseIndexFitsGeometry(const UsdPrim &prim, size_t index, bool allowUnauthored)
 {
-    // Get the max index across all of the shapes.
-    int maxIndex =
-        WorkParallelReduceN(
-            0, indicesPerBlendShape.size(),
-            [&indicesPerBlendShape](size_t start, size_t end, int init) {
-                for (size_t i = start; i < end; ++i) {
-                    for (int index : indicesPerBlendShape[i]) {
-                        init = std::max(init, index);
-                    }
-                }
-                return init;
-            },
-            [](int lhs, int rhs) {
-                return std::max(lhs, rhs);
-            });
-
-    // Also take the sizes of sub-shapes into account, for non-indexed shapes.
-    for (const auto& offsets : offsetsPerSubShape) {
-        maxIndex = std::max(maxIndex, static_cast<int>(offsets.size()));
+    const UsdGeomPointBased geom(prim);
+    if (!geom) {
+        return allowUnauthored;
     }
-    return maxIndex > 0 ? maxIndex + 1 : 0;
+    const UsdAttribute attr = geom.GetPointsAttr();
+    VtVec3fArray points;
+    bool hasPoints = attr.Get(&points);
+    if (hasPoints && index < points.size()) {
+        return true;
+    }
+    if (attr.Get(&points, UsdTimeCode::EarliestTime())) {
+        hasPoints = true;
+        if (index < points.size()) {
+            return true;
+        }
+    }
+    std::vector<double> times;
+    if (attr.ValueMightBeTimeVarying()) {
+        attr.GetTimeSamples(&times);
+    }
+    for (double time : times) {
+        if (attr.Get(&points, time)) {
+            hasPoints = true;
+            if (index < points.size()) {
+                return true;
+            }
+        }
+    }
+    return !hasPoints && allowUnauthored;
 }
-
 
 } // namespace
 
@@ -567,9 +578,32 @@ UsdSkelBlendShapeQuery::ComputePackedShapeTable(
     const std::vector<VtVec3fArray> offsetsPerSubShape =
         ComputeSubShapePointOffsets();
 
-    const size_t numPoints =
-        _ComputeApproximateNumPointsForShapes(indicesPerBlendShape,
-                                              offsetsPerSubShape);
+    int maxIndex = -1;
+    bool allowUnauthored = true;
+    for (const auto &indices : indicesPerBlendShape) {
+        for (int index : indices) {
+            if (index < 0) {
+                return false;
+            }
+            maxIndex = std::max(maxIndex, index);
+            if (index >= 1024 * 1024 && size_t(index) >= indices.size()) {
+                allowUnauthored = false;
+            }
+        }
+    }
+    for (size_t i = 0; i < _subShapes.size(); ++i) {
+        if (!_subShapes[i].IsNullShape() && !offsetsPerSubShape[i].empty() &&
+            indicesPerBlendShape[_subShapes[i].GetBlendShapeIndex()].size() >
+                offsetsPerSubShape[i].size()) {
+            return false;
+        }
+    }
+    // Retain the existing packed table dimensions, including the last slot.
+    size_t largest = static_cast<size_t>(std::max(0, maxIndex));
+    for (const auto &offsets : offsetsPerSubShape) {
+        largest = std::max(largest, offsets.size());
+    }
+    const size_t numPoints = largest ? largest + 1 : 0;
 
     if (numPoints == 0) {
         ranges->clear();
@@ -583,11 +617,36 @@ UsdSkelBlendShapeQuery::ComputePackedShapeTable(
         const auto& subShape = _subShapes[i];
         if (!subShape.IsNullShape()) {
             TF_AXIOM(subShape.GetBlendShapeIndex() < _subShapes.size());
-            ++numSubShapesPerBlendShape[subShape.GetBlendShapeIndex()];
+            unsigned& count = numSubShapesPerBlendShape[subShape.GetBlendShapeIndex()];
+            if (count == std::numeric_limits<int>::max()) {
+                return false;
+            }
+            ++count;
         }
     }
 
     // Compute the number of offsets that map to each point.
+    size_t total = 0;
+    const size_t maxOffset = std::numeric_limits<int>::max();
+    for (size_t i = 0; i < _blendShapes.size(); ++i) {
+        const size_t count = indicesPerBlendShape[i].empty()
+            ? numPoints : indicesPerBlendShape[i].size();
+        const size_t shapes = numSubShapesPerBlendShape[i];
+        if (shapes && count > (maxOffset - total) / shapes) {
+            return false;
+        }
+        total += count * shapes;
+    }
+    if (maxIndex >= 0) {
+        const uint64_t budget = uint64_t(std::max(
+            TfGetEnvSetting(USDSKEL_MAX_SPARSE_TABLE_MIB), 0)) * 1024 * 1024;
+        constexpr size_t bytesPerPoint = 2 * sizeof(unsigned) + sizeof(GfVec2i);
+        if (numPoints > budget / bytesPerPoint ||
+            total > (budget - numPoints * uint64_t(bytesPerPoint)) / sizeof(GfVec4f) ||
+            !_SparseIndexFitsGeometry(GetPrim(), maxIndex, allowUnauthored)) {
+            return false;
+        }
+    }
     std::vector<unsigned> numOffsetsPerPoint(numPoints, 0);
     for (size_t i = 0; i < _blendShapes.size(); ++i) {
         const unsigned numSubShapes = numSubShapesPerBlendShape[i];

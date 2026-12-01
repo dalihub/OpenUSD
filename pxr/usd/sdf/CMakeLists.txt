@@ -96,6 +96,7 @@ pxr_library(sdf
         declareSpec.h
         invoke.hpp
         layerHints.h
+        parserDepth.h
         predicateExpressionParser.h
         predicateProgram.h
         schemaTypeRegistration.h

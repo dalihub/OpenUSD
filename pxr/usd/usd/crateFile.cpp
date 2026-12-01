@@ -56,6 +56,7 @@
 #include "pxr/base/tf/errorMark.h"
 #include "pxr/base/tf/exception.h"
 #include "pxr/base/tf/fastCompression.h"
+#include "pxr/base/tf/scoped.h"
 #include "pxr/base/tf/getenv.h"
 #include "pxr/base/tf/hash.h"
 #include "pxr/base/tf/mallocTag.h"
@@ -116,6 +117,9 @@ static const unsigned int CRATE_PAGESHIFT = _GetPageShift(CRATE_PAGEMASK);
 TF_REGISTRY_FUNCTION(TfType) {
     TfType::Define<Usd_CrateFile::TimeSamples>();
 }
+
+TF_DEFINE_ENV_SETTING(USDC_MAX_UNKNOWN_SECTION_MIB, 256,
+    "Maximum total MiB buffered to preserve unknown sections during an update.");
 
 #define DEFAULT_NEW_VERSION "0.9.0"
 TF_DEFINE_ENV_SETTING(
@@ -652,15 +656,15 @@ struct _MmapStream {
         char const *mapStart = _mapping->GetMapStart();
         char const *chAddr = static_cast<char const *>(addr);
         size_t mapLen = _mapping->GetLength();
-        bool inRange = mapStart <= chAddr &&
-            (chAddr + numBytes) <= (mapStart + mapLen);
+        const uintptr_t base = reinterpret_cast<uintptr_t>(mapStart);
+        const uintptr_t start = reinterpret_cast<uintptr_t>(chAddr);
+        bool inRange = start >= base && start - base <= mapLen &&
+            numBytes <= mapLen - (start - base);
         
         if (ARCH_UNLIKELY(!inRange)) {
-            ptrdiff_t offset = chAddr - mapStart;
             TF_RUNTIME_ERROR(
-                "Zero-copy data range out-of-bounds: %zd bytes at offset "
-                "%td in a mapping of length %zd",
-                numBytes, offset, mapLen);
+                "Zero-copy data range out-of-bounds: %zu bytes in a mapping "
+                "of length %zu", numBytes, mapLen);
             return nullptr;
         }
         return _mapping->AddRangeReference(addr, numBytes);
@@ -693,7 +697,11 @@ struct _PreadStream {
         , _cur(0)
         , _file(fr.file) {}
     inline void Read(void *dest, size_t nBytes) {
-        _cur += ArchPRead(_file, dest, nBytes, _start + _cur);
+        if (ArchPRead(_file, dest, nBytes, _start + _cur) !=
+            static_cast<int64_t>(nBytes)) {
+            TF_THROW(UsdReadOutOfBoundsError, "Incomplete crate file read");
+        }
+        _cur += nBytes;
     }
     inline int64_t Tell() const { return _cur; }
     inline void Seek(int64_t offset) { _cur = offset; }
@@ -715,7 +723,10 @@ struct _AssetStream {
         : _asset(asset)
         , _cur(0) {}
     inline void Read(void *dest, size_t nBytes) {
-        _cur += _asset->Read(dest, nBytes, _cur);
+        if (_asset->Read(dest, nBytes, _cur) != nBytes) {
+            TF_THROW(UsdReadOutOfBoundsError, "Incomplete crate asset read");
+        }
+        _cur += nBytes;
     }
     inline int64_t Tell() const { return _cur; }
     inline void Seek(int64_t offset) { _cur = offset; }
@@ -1251,9 +1262,9 @@ public:
                                  crate->GetAssetPath().c_str());
             }
             else {
+                TfScoped<> removeGuard([&] { recursionGuard.erase(rep); });
                 result = crate->UnpackValue(rep);
             }
-            recursionGuard.erase(rep);
             return result;
         }
         else if constexpr (std::is_same_v<T, TimeSamples>) {
@@ -1285,6 +1296,12 @@ public:
                     // We get to do the population.
                     auto sharedTimes = TimeSamples::SharedTimes();
                     crate->_UnpackValue(timesRep, &sharedTimes.GetMutable());
+                    const auto &times = sharedTimes.Get();
+                    if (std::any_of(times.begin(), times.end(),
+                                    [](double t) { return std::isnan(t); })) {
+                        TF_RUNTIME_ERROR("Invalid NaN in crate sample times");
+                        sharedTimes.GetMutable().clear();
+                    }
                     iresult.first->second.swap(sharedTimes);
                 }
                 ret.times = iresult.first->second;
@@ -1879,6 +1896,11 @@ _ReadUncompressedArray(
 
     // Check size and alignment -- the standard requires that alignments
     // are power-of-two.
+    if (size > out->max_size()) {
+        TF_RUNTIME_ERROR("Invalid crate array length");
+        out->clear();
+        return;
+    }
     size_t numBytes = sizeof(T) * size;
     static constexpr size_t MinZeroCopyArrayBytes = 2048; // Half a page?
     if (zeroCopyEnabled &&
@@ -1937,9 +1959,11 @@ struct _CompressedIntsReader
             compressedSize = _compBufferSize;
         }
         reader.ReadContiguous(_compBuffer.get(), compressedSize);
-        Compressor::DecompressFromBuffer(
-            _compBuffer.get(), compressedSize, out, numInts,
-            _workingSpace.get());
+        if (Compressor::DecompressFromBuffer(
+                _compBuffer.get(), compressedSize, out, numInts,
+                _workingSpace.get()) != numInts) {
+            TF_THROW(UsdReadOutOfBoundsError, "Invalid compressed integers in crate file");
+        }
     }
 
 private:
@@ -2041,6 +2065,12 @@ _ReadPossiblyCompressedArray(
         _ReadCompressedInts(reader, indexes.data(), indexes.size());
         auto o = odata;
         for (auto index: indexes) {
+            if (index >= lut.size()) {
+                TF_RUNTIME_ERROR("Invalid compressed array lookup index in <%s>",
+                                 reader.crate->GetAssetPath().c_str());
+                out->clear();
+                return;
+            }
             *o++ = lut[index];
         }
     } else {
@@ -2457,6 +2487,20 @@ CrateFile::CanPackTo(string const &fileName) const
 CrateFile::Packer
 CrateFile::StartPacking(string const &fileName)
 {
+    // An in-place update must retain all unknown bytes before it overwrites
+    // the old structural sections. Check their combined size before opening
+    // the output, so a rejected save leaves the original asset untouched.
+    uint64_t remaining = uint64_t(std::max(
+        TfGetEnvSetting(USDC_MAX_UNKNOWN_SECTION_MIB), 0)) * 1024 * 1024;
+    for (const auto &section : _toc.sections) {
+        if (!_IsKnownSection(section.name)) {
+            if (uint64_t(section.size) > remaining) {
+                TF_RUNTIME_ERROR("Unknown crate sections exceed the preservation budget");
+                return Packer(nullptr);
+            }
+            remaining -= section.size;
+        }
+    }
     auto out = ArGetResolver().OpenAssetForWrite(
         ArResolvedPath(fileName), 
         _assetPath.empty() ? 
@@ -3204,7 +3248,7 @@ CrateFile::_ReadStructuralSections(Reader reader, int64_t fileSize)
     TfErrorMark m;
     try{
         _boot = _ReadBootStrap(reader.src, fileSize);
-        if (m.IsClean()) _toc = _ReadTOC(reader, _boot);
+        if (m.IsClean()) _toc = _ReadTOC(reader, _boot, fileSize);
         if (m.IsClean()) _PrefetchStructuralSections(reader);
         if (m.IsClean()) _ReadTokens(reader);
         if (m.IsClean()) _ReadStrings(reader);
@@ -3293,7 +3337,7 @@ CrateFile::_ReadBootStrap(ByteStream src, int64_t fileSize)
     }
     // Check that the table of contents is not past the end of the file.  This
     // catches some cases where a file was corrupted by truncation.
-    else if (fileSize <= b.tocOffset) {
+    else if (b.tocOffset < 0 || fileSize <= b.tocOffset) {
         TF_RUNTIME_ERROR(
             "Usd crate file corrupt, possibly truncated: table of contents "
             "at offset %" PRId64 " but file size is %" PRId64,
@@ -3322,10 +3366,31 @@ CrateFile::_PrefetchStructuralSections(Reader reader) const
 
 template <class Reader>
 CrateFile::_TableOfContents
-CrateFile::_ReadTOC(Reader reader, _BootStrap const &b) const
+CrateFile::_ReadTOC(Reader reader, _BootStrap const &b, int64_t fileSize) const
 {
     reader.Seek(b.tocOffset);
-    return reader.template Read<_TableOfContents>();
+    _TableOfContents toc;
+    const uint64_t bytes = fileSize - b.tocOffset;
+    if (bytes < sizeof(uint64_t)) {
+        TF_RUNTIME_ERROR("Truncated crate section count");
+        return toc;
+    }
+    const uint64_t count = reader.template Read<uint64_t>();
+    if (count > (bytes - sizeof(uint64_t)) / sizeof(_Section) ||
+        count > toc.sections.max_size()) {
+        TF_RUNTIME_ERROR("Invalid crate section count");
+        return toc;
+    }
+    toc.sections.resize(count);
+    reader.ReadContiguous(toc.sections.data(), count);
+    for (const auto& section : toc.sections) {
+        if (section.start < 0 || section.start > fileSize ||
+            section.size < 0 || section.size > fileSize - section.start) {
+            TF_RUNTIME_ERROR("Invalid crate section range");
+            return _TableOfContents();
+        }
+    }
+    return toc;
 }
 
 template <class Reader>
@@ -3620,6 +3685,11 @@ CrateFile::_ReadPathsImpl(Reader reader,
     bool hasChild = false, hasSibling = false;
     do {
         auto h = reader.template Read<Header>();
+        if (h.index.value >= _paths.size() ||
+            (!parentPath.IsEmpty() && h.elementTokenIndex.value >= _tokens.size())) {
+            TF_RUNTIME_ERROR("Invalid path or token index in legacy crate path");
+            return;
+        }
         if (parentPath.IsEmpty()) {
             parentPath = SdfPath::AbsoluteRootPath();
             _paths[h.index.value] = parentPath;
@@ -3714,6 +3784,36 @@ CrateFile::_ReadCompressedPaths(Reader reader,
     // jumps.
     jumps.resize(numPaths);
     cr.Read(reader, jumps.data(), numPaths);
+
+    // The writer emits a preorder traversal. Every subtree must finish
+    // exactly where its next sibling starts, before workers may run in parallel.
+    std::vector<size_t> ends{numPaths};
+    std::vector<bool> written(_paths.size());
+    for (size_t i = 0; i < numPaths; ++i) {
+        const int32_t jump = jumps[i];
+        if (ends.empty() || i >= ends.back() || jump < -2 ||
+            pathIndexes[i] >= written.size() || written[pathIndexes[i]] ||
+            (jump > 0 && (jump < 2 || size_t(jump) >= ends.back() - i))) {
+            TF_RUNTIME_ERROR("Invalid compressed path topology");
+            return;
+        }
+        written[pathIndexes[i]] = true;
+        if (jump > 0) {
+            ends.push_back(i + jump);
+        } else if (jump == -2) {
+            if (i + 1 != ends.back()) {
+                TF_RUNTIME_ERROR("Invalid compressed path subtree length");
+                return;
+            }
+            ends.pop_back();
+        }
+    }
+    if (!numPaths || !ends.empty()) {
+        if (numPaths) {
+            TF_RUNTIME_ERROR("Incomplete compressed path topology");
+        }
+        return;
+    }
 
     // Now build the paths.
     _BuildDecompressedPathsImpl(pathIndexes, elementTokenIndexes, jumps, 0,

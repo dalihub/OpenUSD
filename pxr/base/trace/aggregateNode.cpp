@@ -425,22 +425,30 @@ TraceAggregateNode::_SetAsRecursionMarker(TraceAggregateNodePtr parent)
 void
 TraceAggregateNode::CalculateInclusiveCounterValues()
 {
-    for (TraceAggregateNodeRefPtr& c : _children) {
-        c->CalculateInclusiveCounterValues();
-    }
+    std::vector<std::pair<TraceAggregateNode*, size_t>> stack{{this, 0}};
+    while (!stack.empty()) {
+        auto &frame = stack.back();
+        auto *node = frame.first;
+        if (frame.second < node->_children.size()) {
+            auto *child = get_pointer(node->_children[frame.second++]);
+            stack.emplace_back(child, 0);
+            continue;
+        }
 
-    // Rest the inclusive count to the exclusive count. Then accumulate
-    // inclusive counts of children.
-    for (_CounterValues::value_type& v : _counterValues) {
-        v.second.inclusive = v.second.exclusive;
-    }
-    for (TraceAggregateNodeRefPtr& c : _children) {
-        for (_CounterValues::value_type& cv : c->_counterValues) {
-            if (cv.second.inclusive != 0) {
-                _CounterValue& values = _counterValues[cv.first];
-                values.inclusive += cv.second.inclusive;
+        // Reset the inclusive count to the exclusive count. Then accumulate
+        // inclusive counts of children.
+        for (_CounterValues::value_type& v : node->_counterValues) {
+            v.second.inclusive = v.second.exclusive;
+        }
+        for (TraceAggregateNodeRefPtr& c : node->_children) {
+            for (_CounterValues::value_type& cv : c->_counterValues) {
+                if (cv.second.inclusive != 0) {
+                    _CounterValue& values = node->_counterValues[cv.first];
+                    values.inclusive += cv.second.inclusive;
+                }
             }
         }
+        stack.pop_back();
     }
 }
 

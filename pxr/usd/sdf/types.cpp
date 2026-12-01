@@ -518,17 +518,15 @@ _ValueVectorToAnyVtArray(VtValue *value, std::vector<std::string> *errMsgs,
     }
     // Pull the type from the first element, and try to invoke the conversion
     // function to convert all elements.
-    if (SdfValueHasValidType(valVec.front())) {
-        return _GetTypedValueVectorToVtArrayFn(
-            valVec.front().GetType())(value, errMsgs, keyPath);
+    if (!valVec.front().IsArrayValued() && SdfValueHasValidType(valVec.front())) {
+        if (auto convert = _GetTypedValueVectorToVtArrayFn(valVec.front().GetType())) {
+            return convert(value, errMsgs, keyPath);
+        }
     }
-    else {
-        _AddInvalidTypeError("first vector/list element ",
-                             valVec.front(), errMsgs, keyPath);
-        *value = VtValue();
-        return false;
-    }
-    return true;
+    _AddInvalidTypeError("first vector/list element ",
+                         valVec.front(), errMsgs, keyPath);
+    *value = VtValue();
+    return false;
 }
 
 #ifdef PXR_PYTHON_SUPPORT_ENABLED

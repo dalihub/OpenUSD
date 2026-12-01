@@ -198,32 +198,20 @@ VtDictionary::_SetValueAtPathImpl(vector<string>::const_iterator curKeyElem,
                                   vector<string>::const_iterator keyElemEnd,
                                   VtValue const &value)
 {
-    // Look ahead to see if we're on the last path element.  If so, we can set
-    // the final value in place and return.
-    vector<string>::const_iterator nextKeyElem = curKeyElem;
-    ++nextKeyElem;
-    if (nextKeyElem == keyElemEnd) {
-        (*this)[*curKeyElem] = value;
-        return;
+    // Keep the detached dictionaries alive until their children are complete.
+    std::vector<std::pair<VtValue*, VtDictionary>> parents;
+    parents.reserve(keyElemEnd - curKeyElem - 1);
+    VtDictionary *dict = this;
+    for (; curKeyElem + 1 != keyElemEnd; ++curKeyElem) {
+        VtValue &slot = (*dict)[*curKeyElem];
+        parents.emplace_back(&slot, VtDictionary());
+        slot.Swap(parents.back().second);
+        dict = &parents.back().second;
     }
-
-    // Otherwise we'll create a new or modify an existing subdictionary at key
-    // *curKeyElem.  Look up an existing value or insert a new dictionary.
-    iterator i = insert(make_pair(*curKeyElem, VtValue(VtDictionary()))).first;
-
-    // Swap the value at curKeyElem with newDict.  In case a new dictionary was
-    // inserted above, this is a noop swap.  In case the existing element is not
-    // a dictionary, this replaces it with the empty newDict and leaves newDict
-    // empty.  In case the existing element is a dictionary, this swaps it into
-    // newDict to be modified.
-    VtDictionary newDict;
-    i->second.Swap(newDict);
-
-    // Recurse with next path element.
-    newDict._SetValueAtPathImpl(nextKeyElem, keyElemEnd, value);
-
-    // Now store the modified dictionary back in the outer dictionary.
-    i->second.Swap(newDict);
+    (*dict)[*curKeyElem] = value;
+    for (auto i = parents.rbegin(); i != parents.rend(); ++i) {
+        i->first->Swap(i->second);
+    }
 }
 
 void

@@ -330,7 +330,8 @@ _FindVersionDelimiter(const std::string &idString)
     if (!std::isdigit(idString[delim])) {
         return std::string::npos;
     }
-    while (--delim >= 0) {
+    while (delim > 0) {
+        --delim;
         if (idString[delim] == versionDelimiter) {
             return delim;
         }

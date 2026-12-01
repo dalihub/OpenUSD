@@ -311,7 +311,8 @@ UsdPrimDefinition::_ComposePropertiesFromPrimDef(
     // Copy over property to path mappings from the weaker prim definition,
     // possibly creating composed definitions for properties that already exist.
     for (const auto &it : weakerPrimDef._propLayerAndPathMap) {
-        _AddOrComposeProperty(it.first, it.second);
+        _AddOrComposeProperty(it.first, it.second,
+                              get_pointer(weakerPrimDef._composedPropertyLayer));
     }
 }
 
@@ -329,13 +330,14 @@ UsdPrimDefinition::_ComposePropertiesFromPrimDefInstance(
         const TfToken instancedPropName = 
             UsdSchemaRegistry::MakeMultipleApplyNameInstance(
                 it.first, instanceName);
-        _AddOrComposeProperty(instancedPropName, it.second);
+        _AddOrComposeProperty(instancedPropName, it.second,
+                              get_pointer(weakerPrimDef._composedPropertyLayer));
     }
 }
 
 void UsdPrimDefinition::_AddOrComposeProperty(
-    const TfToken &propName,
-    const _LayerAndPath &layerAndPath)
+    const TfToken &propName, const _LayerAndPath &layerAndPath,
+    const SdfLayer *weakerComposedLayer)
 {
     // Note that the prop name may be empty as we use the empty path to
     // map to the spec containing the prim level metadata. We need to 
@@ -344,6 +346,18 @@ void UsdPrimDefinition::_AddOrComposeProperty(
     auto insertResult = _propLayerAndPathMap.emplace(propName, layerAndPath);
     if (insertResult.second){
         if (!propName.IsEmpty()) {
+            if (layerAndPath.layer == weakerComposedLayer) {
+                // The weaker definition can be rebuilt. Own its private spec
+                // before retaining the property in this definition.
+                auto spec = _FindOrCreatePropertySpecForComposition(
+                    propName, layerAndPath);
+                if (!spec) {
+                    _propLayerAndPathMap.erase(insertResult.first);
+                    return;
+                }
+                insertResult.first->second = {
+                    get_pointer(_composedPropertyLayer), spec->GetPath()};
+            }
             _properties.push_back(propName);
         }
     } else {

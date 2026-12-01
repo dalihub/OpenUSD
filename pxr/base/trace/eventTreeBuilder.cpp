@@ -144,14 +144,14 @@ Trace_EventTreeBuilder::_OnBegin(
     // First, search the stack for a matching End
     _PendingNodeStack& stack = _threadStacks[threadId];
     _PendingEventNode* prevNode = &stack.back();
-    int index = stack.size()-1;
+    size_t index = stack.size()-1;
 
-    while ((prevNode->isComplete || prevNode->key != key) && stack.size() > 1) {
+    while ((prevNode->isComplete || prevNode->key != key) && index > 0) {
 
         if (prevNode->isComplete) {
             _PopAndClose(stack);
             prevNode = &stack.back();
-            --index;
+            index = stack.size()-1;
         } else {
             --index;
             prevNode = &stack[index];

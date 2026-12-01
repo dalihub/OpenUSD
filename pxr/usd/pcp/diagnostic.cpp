@@ -218,7 +218,9 @@ std::string PcpDump(
 
         TF_FOR_ALL(it, primIndex.GetPrimRange()) {
             const SdfPrimSpecHandle prim = SdfGetPrimAtPath(*it);
-            nodeToSpecsMap[it.base().GetNode()].push_back(prim);
+            if (prim) {
+                nodeToSpecsMap[it.base().GetNode()].push_back(prim);
+            }
         }
     }
 

@@ -27,7 +27,7 @@
 #include "pxr/usd/sdf/debugCodes.h"
 #include "pxr/usd/sdf/variableExpressionImpl.h"
 
-#include "pxr/base/tf/pxrPEGTL/pegtl.h"
+#include "pxr/usd/sdf/parserDepth.h"
 #include "pxr/base/tf/stringUtils.h"
 
 #include <tuple>
@@ -511,7 +511,7 @@ struct FunctionArguments
 struct Function
     : if_must<
         seq<FunctionName, FunctionArgumentStart>,
-        FunctionArguments,
+        Sdf_NestedRule<FunctionArguments>,
         FunctionArgumentEnd
     >
 {};
@@ -773,6 +773,7 @@ struct Errors
 // Should never hit these errors because of how the rules are defined.
 MATCH_ERROR(ListElements, "");
 MATCH_ERROR(FunctionArguments, "");
+MATCH_ERROR(Sdf_NestedRule<FunctionArguments>, "");
 
 MATCH_ERROR(ListEnd, "Missing ending ']'");
 MATCH_ERROR(FunctionArgumentEnd, "Missing ending ')'");

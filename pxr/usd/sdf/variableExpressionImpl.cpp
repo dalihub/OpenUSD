@@ -253,6 +253,16 @@ EvalContext::GetVariable(const std::string& var)
     if (value->IsHolding<std::string>()) {
         const std::string& strValue = value->UncheckedGet<std::string>();
         if (Sdf_IsVariableExpression(strValue)) {
+            if (const auto *cached = TfMapLookupPtr(_evaluated, var)) {
+                return {*cached, true};
+            }
+            if (_variableStack.size() >= 128) {
+                return {EvalResult::Error({"Variable nesting limit exceeded"}), true};
+            }
+            if (!_remainingEvaluations) {
+                return {EvalResult::Error({"Variable evaluation limit exceeded"}), true};
+            }
+            --_remainingEvaluations;
             Sdf_VariableExpressionParserResult subExpr =
                 Sdf_ParseVariableExpression(strValue);
             if (subExpr.expression) {
@@ -260,7 +270,11 @@ EvalContext::GetVariable(const std::string& var)
                 TfScoped<> popStack(
                     [this]() { _variableStack.pop_back(); });
 
-                return { subExpr.expression->Evaluate(this), true };
+                auto result = subExpr.expression->Evaluate(this);
+                if (result.errors.empty()) {
+                    _evaluated.emplace(var, result);
+                }
+                return {std::move(result), true};
             }
             else if (!subExpr.errors.empty()) {
                 for (std::string& err : subExpr.errors) {
@@ -300,59 +314,37 @@ StringNode::StringNode(std::vector<Part>&& parts)
 EvalResult
 StringNode::Evaluate(EvalContext* ctx) const
 {
+    constexpr size_t maxExpandedSize = 16 * 1024 * 1024;
     std::string result;
+    bool substituted = false;
     for (const Part& part : _parts) {
+        const std::string* text = &part.content;
+        EvalResult varResult;
         if (part.isVariable) {
-            const std::string& variable = part.content;
-
-            EvalResult varResult;
-            bool varHasValue = false;
-            std::tie(varResult, varHasValue) = ctx->GetVariable(variable);
-
-            if (!varHasValue) {
-                // No value for variable. Leave the substitution
-                // string in place in case downstream clients want to
-                // handle it.
-                result += part.content;
-            }
-            else if (!varResult.value.IsEmpty()) {
-                if (varResult.value.IsHolding<std::string>()) {
-                    // Substitute the value of the variable into the
-                    // result string.
-                    result += varResult.value.UncheckedGet<std::string>();
+            bool found = false;
+            std::tie(varResult, found) = ctx->GetVariable(part.content);
+            if (found) {
+                if (!varResult.errors.empty()) {
+                    return varResult;
                 }
-                else {
-                    // The value of the variable was not a string.
-                    // Flag an error and abort evaluation.
-                    return EvalResult::Error({
-                       TfStringPrintf(
-                           "String value required for substituting "
-                           "variable '%s', got %s.",
-                           variable.c_str(),
-                           GetValueTypeName(varResult.value).c_str())
-                    });
+                if (varResult.value.IsEmpty()) {
+                    continue;
                 }
-            }
-            else if (!varResult.errors.empty()) {
-                // There was an error when obtaining the value for the
-                // variable. For example, the value was itself an
-                // expression but could not be evaluated due to a syntax
-                // error. In this case we copy the errors to the result
-                // and abort evaluation with an error.
-                return EvalResult::Error(std::move(varResult.errors));
-            }
-            else {
-                // The variable value was empty, but no errors occurred.
-                // This could happen if the variable was a subexpression
-                // that returned no value. We treat this as though it were the
-                // empty string.
+                if (!varResult.value.IsHolding<std::string>()) {
+                    return EvalResult::Error({TfStringPrintf(
+                        "String value required for substituting variable '%s', got %s.",
+                        part.content.c_str(), GetValueTypeName(varResult.value).c_str())});
+                }
+                substituted = true;
+                text = &varResult.value.UncheckedGet<std::string>();
             }
         }
-        else {
-            result += part.content;
+        if (substituted && (result.size() > maxExpandedSize ||
+                            text->size() > maxExpandedSize - result.size())) {
+            return EvalResult::Error({"Expanded string is too large"});
         }
+        result += *text;
     }
-
     return EvalResult::Value(std::move(result));
 }
 

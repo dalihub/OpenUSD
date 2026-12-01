@@ -674,7 +674,11 @@ public:
         VtValue *fieldValue =
             _GetMutableFieldValue(path, SdfDataTokens->TimeSamples);
         
-        if (fieldValue && fieldValue->IsHolding<TimeSamples>()) {
+        if (fieldValue && !fieldValue->IsHolding<TimeSamples>()) {
+            TF_RUNTIME_ERROR("Invalid timeSamples field at <%s>", path.GetText());
+            return;
+        }
+        if (fieldValue) {
             fieldValue->UncheckedSwap(newSamples);
         }
         

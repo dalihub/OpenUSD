@@ -825,6 +825,9 @@ private:
         std::pair<const_inner_iterator, const_inner_iterator> result =
             std::mismatch(_ConstData()->begin(), _ConstData()->end(),
                           x.begin());
+        if (result.first == _ConstData()->end()) {
+            return 0;
+        }
         if (*result.first < *result.second) {
             return -1;
         }
