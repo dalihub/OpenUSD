@@ -159,29 +159,28 @@ UsdGeomXformCache::_GetCtm(const UsdPrim& prim)
     // Local identity matrix to return by pointer.
     static GfMatrix4d const IDENTITY(1.0);
 
-    // Base case: check for the pseudo root, which is always implicitly
-    // identity.
-    if (!prim)
-        return &IDENTITY;
-
-    // Check for a cached matrix.
-    _Entry* entry = _GetCacheEntryForPrim(prim);
-    if (entry->ctmIsValid)
-        return &entry->ctm;
-
-    // Recursively compute the ctm.
-    GfMatrix4d xform(1.);
-    entry->query.GetLocalTransformation(&xform, _time);
-    bool resetsXformStack = entry->query.GetResetXformStack();
-    
-    xform = !resetsXformStack ? (xform * (*_GetCtm(prim.GetParent())))
-                                 : xform;
-
-    // Return the address of the inserted Matrix.
-    entry->ctm = xform;
-    entry->ctmIsValid = true;
-
-    return &entry->ctm;
+    GfMatrix4d const* parent = &IDENTITY;
+    std::vector<_Entry*> pending;
+    for (UsdPrim p = prim; p; p = p.GetParent()) {
+        _Entry* entry = _GetCacheEntryForPrim(p);
+        if (entry->ctmIsValid) {
+            parent = &entry->ctm;
+            break;
+        }
+        pending.push_back(entry);
+        if (entry->query.GetResetXformStack()) {
+            break;
+        }
+    }
+    for (auto it = pending.rbegin(); it != pending.rend(); ++it) {
+        _Entry* entry = *it;
+        GfMatrix4d local(1.);
+        entry->query.GetLocalTransformation(&local, _time);
+        entry->ctm = entry->query.GetResetXformStack() ? local : local * *parent;
+        entry->ctmIsValid = true;
+        parent = &entry->ctm;
+    }
+    return parent;
 }
 
 void

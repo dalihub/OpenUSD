@@ -1921,15 +1921,33 @@ _GetStagePlaybackTimeCodesInRange(const UsdStagePtr& stage,
         // Malfored time code range.
         return times;
     }
-    // Add 1 to the sample count for an inclusive range.
-    const int64_t numTimeSamples = (stageEnd-stageStart)/timeStep + 1;
-    times.reserve(numTimeSamples);
-    for(int64_t i = 0; i <= numTimeSamples; ++i) {
-        // Add samples based on integer multiples of the time step
-        // to reduce error.
-        const double t = stageStart + timeStep*i;
-        if (interval.Contains(t)) {
-            times.push_back(t);
+    const double lastIndex = (stageEnd-stageStart)/timeStep + 1;
+    if (!std::isfinite(lastIndex) ||
+        lastIndex >= static_cast<double>(std::numeric_limits<int64_t>::max())) {
+        return times;
+    }
+    // Binary search the original sample grid. Using the same expression
+    // preserves rounding at fractional steps and open interval boundaries.
+    const int64_t limit = static_cast<int64_t>(lastIndex) + 1;
+    auto bound = [&](double value, bool upper) {
+        int64_t lo = 0, hi = limit;
+        while (lo < hi) {
+            const int64_t mid = lo + (hi - lo) / 2;
+            const double sample = stageStart + timeStep * mid;
+            if (sample < value || (upper && sample == value)) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        return lo;
+    };
+    const int64_t first = bound(interval.GetMin(), !interval.IsMinClosed());
+    const int64_t end = bound(interval.GetMax(), interval.IsMaxClosed());
+    if (end > first) {
+        times.reserve(end - first);
+        for (int64_t i = first; i < end; ++i) {
+            times.push_back(stageStart + timeStep * i);
         }
     }
     return times;
@@ -2252,7 +2270,7 @@ _UpdateExtentHints(
     }
 
     // Compute all extent hints.
-    std::vector<VtVec3fArray> extents(times.size()*skinningAdapters.size());
+    std::vector<VtVec3fArray> extents(times.size()*modelsToUpdate.size());
     WorkParallelForN(
         times.size(),
         [&](size_t start, size_t end)

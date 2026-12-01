@@ -913,7 +913,7 @@ private:
     static _BootStrap _ReadBootStrap(ByteStream src, int64_t fileSize);
 
     template <class Reader>
-    _TableOfContents _ReadTOC(Reader src, _BootStrap const &b) const;
+    _TableOfContents _ReadTOC(Reader src, _BootStrap const &b, int64_t fileSize) const;
 
     template <class Reader> void _PrefetchStructuralSections(Reader src) const; 
     template <class Reader> void _ReadFieldSets(Reader src);

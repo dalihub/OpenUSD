@@ -31,6 +31,7 @@
 #include "pxr/usd/sdf/path.h"
 #include "pxr/usd/sdf/payload.h"
 #include "pxr/usd/sdf/reference.h"
+#include "pxr/usd/sdf/primSpec.h"
 
 #include "pxr/base/tf/token.h"
 #include "pxr/base/vt/value.h"
@@ -172,12 +173,13 @@ _ProcessChildField(
     const TfToken& childField, 
     const SdfLayerHandle& srcLayer, const SdfPath& srcPath, bool childrenInSrc,
     const SdfLayerHandle& dstLayer, const SdfPath& dstPath, bool childrenInDst,
+    const SdfLayerHandle& policySource,
     const SdfShouldCopyChildrenFn& shouldCopyChildren, _CopyStack* copyStack)
 {
     std::optional<VtValue> srcChildrenToCopy, dstChildrenToCopy;
     if (!shouldCopyChildren(
             childField, 
-            srcLayer, srcPath, childrenInSrc, dstLayer, dstPath, childrenInDst,
+            policySource, srcPath, childrenInSrc, dstLayer, dstPath, childrenInDst,
             &srcChildrenToCopy, &dstChildrenToCopy)) {
         return;
     }
@@ -426,12 +428,13 @@ _AddFieldValueToCopy(
     SdfSpecType specType, const TfToken& field,
     const SdfLayerHandle& srcLayer, const SdfPath& srcPath, bool fieldInSrc,
     const SdfLayerHandle& dstLayer, const SdfPath& dstPath, bool fieldInDst,
+    const SdfLayerHandle& policySource,
     const SdfShouldCopyValueFn& shouldCopyValue, _FieldValueList* valueList)
 {
     std::optional<VtValue> value;
     if (shouldCopyValue(
             specType, field, 
-            srcLayer, srcPath, fieldInSrc, dstLayer, dstPath, fieldInDst, 
+            policySource, srcPath, fieldInSrc, dstLayer, dstPath, fieldInDst,
             &value)) {
 
         // XXX: VtValue doesn't have move semantics...
@@ -492,14 +495,15 @@ _ForEachField(
     }
 }
 
-bool 
-SdfCopySpec(
-    const SdfLayerHandle& srcLayer, const SdfPath& srcPath,
+static bool
+_CopySpec(
+    const SdfLayerHandle& originalSource, const SdfPath& srcPath,
     const SdfLayerHandle& dstLayer, const SdfPath& dstPath,
     const SdfShouldCopyValueFn& shouldCopyValueFn,
-    const SdfShouldCopyChildrenFn& shouldCopyChildrenFn)
+    const SdfShouldCopyChildrenFn& shouldCopyChildrenFn,
+    bool customPolicy)
 {
-    if (!srcLayer || !dstLayer) {
+    if (!originalSource || !dstLayer) {
         TF_CODING_ERROR("Invalid layer handle");
         return false;
     }
@@ -535,6 +539,21 @@ SdfCopySpec(
     // Create a stack of source/dest copy requests, initially populated with
     // the passed parameters.  The copy routine will add additional requests
     // as needed to handle children etc... and runs until the stack is empty.
+    const bool overlapping = originalSource == dstLayer && srcPath != dstPath &&
+        dstPath.HasPrefix(srcPath);
+    SdfLayerRefPtr originalDestination;
+    if (overlapping && dstLayer->HasSpec(dstPath)) {
+        // Only source specs under the destination can be overwritten. Preserve
+        // their owning prim before editing the live destination.
+        originalDestination = SdfLayer::CreateAnonymous();
+        const SdfPath owner = dstPath.GetPrimPath();
+        if (!originalDestination ||
+            (!owner.IsAbsoluteRootPath() &&
+             !SdfCreatePrimInLayer(originalDestination, owner)) ||
+            !SdfCopySpec(originalSource, owner, originalDestination, owner)) {
+            return false;
+        }
+    }
     _CopyStack copyStack(1, _CopyStackEntry(srcPath, dstPath));
     while (!copyStack.empty()) {
         const _CopyStackEntry toCopy = copyStack.front();
@@ -546,6 +565,15 @@ SdfCopySpec(
             _RemoveSpecFromLayer(dstLayer, toCopy.dstPath);
             continue;
         }
+
+        SdfLayerHandle srcLayer = originalSource;
+        if (overlapping && toCopy.srcPath.HasPrefix(dstPath)) {
+            if (!originalDestination || !originalDestination->HasSpec(toCopy.srcPath)) {
+                continue; // This source was created by the copy.
+            }
+            srcLayer = originalDestination;
+        }
+        const SdfLayerHandle& policySource = customPolicy ? originalSource : srcLayer;
 
         // Figure out the concrete type of the spec we're copying. The spec type
         // dictates copying behavior below.
@@ -580,7 +608,7 @@ SdfCopySpec(
                     specType, field, 
                     srcLayer, toCopy.srcPath, fieldInSrc,
                     dstLayer, toCopy.dstPath, fieldInDst,
-                    shouldCopyValueFn, &copyEntry.dataToCopy);
+                    policySource, shouldCopyValueFn, &copyEntry.dataToCopy);
             });
 
         // Since prims and variants hold the same information, a prim can be
@@ -635,7 +663,7 @@ SdfCopySpec(
                             specType, field, 
                             srcLayer, srcPrimPath, fieldInSrc,
                             dstLayer, toCopy.dstPath, fieldInDst,
-                            shouldCopyValueFn, &copyEntry.dataToCopy);
+                            policySource, shouldCopyValueFn, &copyEntry.dataToCopy);
                     });
 
                 copyEntry.specType = SdfSpecTypePrim;
@@ -666,7 +694,7 @@ SdfCopySpec(
                     field,
                     srcLayer, toCopy.srcPath, fieldInSrc,
                     dstLayer, toCopy.dstPath, fieldInDst,
-                    shouldCopyChildrenFn, &copyStack);
+                    policySource, shouldCopyChildrenFn, &copyStack);
             });
     }
     
@@ -816,11 +844,22 @@ SdfShouldCopyChildren(
 bool
 SdfCopySpec(
     const SdfLayerHandle& srcLayer, const SdfPath& srcPath,
+    const SdfLayerHandle& dstLayer, const SdfPath& dstPath,
+    const SdfShouldCopyValueFn& shouldCopyValueFn,
+    const SdfShouldCopyChildrenFn& shouldCopyChildrenFn)
+{
+    return _CopySpec(srcLayer, srcPath, dstLayer, dstPath, shouldCopyValueFn,
+                     shouldCopyChildrenFn, /* customPolicy = */ true);
+}
+
+bool
+SdfCopySpec(
+    const SdfLayerHandle& srcLayer, const SdfPath& srcPath,
     const SdfLayerHandle& dstLayer, const SdfPath& dstPath)
 {
     namespace ph = std::placeholders;
 
-    return SdfCopySpec(
+    return _CopySpec(
         srcLayer, srcPath, dstLayer, dstPath,
         /* shouldCopyValueFn = */ std::bind(
             SdfShouldCopyValue,
@@ -831,8 +870,8 @@ SdfCopySpec(
             SdfShouldCopyChildren,
             std::cref(srcPath), std::cref(dstPath),
             ph::_1, ph::_2, ph::_3, ph::_4, ph::_5, ph::_6, ph::_7, ph::_8, 
-            ph::_9)
-        );
+            ph::_9),
+        /* customPolicy = */ false);
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

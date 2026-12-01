@@ -34,6 +34,7 @@
 
 #include <iosfwd>
 #include <memory>
+#include <atomic>
 #include <mutex>
 #include <vector>
 
@@ -247,7 +248,7 @@ private:
     SdfLayerRefPtr _GetLayerForClip() const;
 
 private:
-    mutable bool _hasLayer;
+    mutable std::atomic<bool> _hasLayer;
     mutable std::mutex _layerMutex;
     mutable SdfLayerRefPtr _layer;
 };

@@ -23,6 +23,8 @@
 //
 #include "pxr/pxr.h"
 #include "pxr/usd/usdGeom/bboxCache.h"
+#include "instancerExtentContext.h"
+#include "pxr/base/tf/scoped.h"
 
 #include "pxr/usd/kind/registry.h"
 
@@ -75,7 +77,9 @@ _Transform(GfBBox3d * const bbox, const GfMatrix4d &m)
 
 // Thread-local Xform cache.
 // This should be replaced with (TBD) multi-threaded XformCache::Prepopulate
-typedef tbb::enumerable_thread_specific<UsdGeomXformCache> _ThreadXformCache;
+struct _ThreadXformCache : tbb::enumerable_thread_specific<UsdGeomXformCache> {
+    UsdGeom_InstancerExtentFrame *extentFrame = UsdGeom_InstancerExtentFrame::current;
+};
 
 // -------------------------------------------------------------------------- //
 // _BBoxTask
@@ -588,6 +592,14 @@ UsdGeomBBoxCache::_ComputePointInstanceBoundsHelper(
     }
     VtMatrix4dArray const &cinstanceTransforms = instanceTransforms;
 
+    for (size_t i = 0; i < numIds; ++i) {
+        const int64_t id = instanceIdBegin[i];
+        if (id < 0 || static_cast<uint64_t>(id) >= cprotoIndices.size() ||
+            static_cast<uint64_t>(id) >= cinstanceTransforms.size()) {
+            return false;
+        }
+    }
+
     const UsdStagePtr stage = instancer.GetPrim().GetStage();
     
     for (int64_t const *iid = instanceIdBegin, * const iend = iid + numIds;
@@ -1085,8 +1097,10 @@ UsdGeomBBoxCache::_Resolve(
         return (!bboxes->empty());
     }
 
+    auto *extentFrame = UsdGeom_InstancerExtentFrame::current;
     WorkWithScopedParallelism([&]() {
-                        
+        TfScopedVar<UsdGeom_InstancerExtentFrame*> scope(
+            UsdGeom_InstancerExtentFrame::current, extentFrame);
             // Resolve all prototype prims first to avoid having to synchronize
             // tasks that depend on the same prototype.
             if (!prototypePrimContexts.empty()) {
@@ -1273,6 +1287,8 @@ UsdGeomBBoxCache::_ResolvePrim(_BBoxTask* task,
         // is registered for this boundableObj.  If we successfully obtain an
         // extent, create BBox for purpose.
         VtVec3fArray extent;
+        TfScopedVar<UsdGeom_InstancerExtentFrame*> scope(
+            UsdGeom_InstancerExtentFrame::current, task->GetXformCaches()->extentFrame);
         if (boundableObj.ComputeExtent(_time, &extent)) {
             GfBBox3d &bboxForPurpose = (*bboxes)[entry->purposeInfo.purpose];
             bboxForPurpose.SetRange(GfRange3d(extent[0], extent[1]));

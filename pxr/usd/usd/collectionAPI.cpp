@@ -563,13 +563,14 @@ UsdCollectionAPI::HasNoIncludedPaths() const
     return includes.empty() && !includeRoot;
 }
 
-SdfPathExpression
-UsdCollectionAPI::ResolveCompleteMembershipExpression() const
+static SdfPathExpression
+_ResolveMembershipExpression(const UsdCollectionAPI &collection,
+                             SdfPathSet *active)
 {
     SdfPathExpression thisExpr;
-    UsdPrim thisPrim = GetPrim();
+    UsdPrim thisPrim = collection.GetPrim();
     
-    if (!thisPrim || !GetMembershipExpressionAttr().Get(&thisExpr)) {
+    if (!thisPrim || !collection.GetMembershipExpressionAttr().Get(&thisExpr)) {
         return thisExpr;
     }
 
@@ -582,7 +583,7 @@ UsdCollectionAPI::ResolveCompleteMembershipExpression() const
             TF_CODING_ERROR(
                 "Unexpected reference to empty name in expression '%s' from "
                 "collection '%s' on prim <%s>; substituting empty expression",
-                thisExpr.GetText().c_str(), GetName().GetText(),
+                thisExpr.GetText().c_str(), collection.GetName().GetText(),
                 thisPrim.GetPath().GetAsString().c_str());
             return SdfPathExpression::Nothing();
         }
@@ -593,7 +594,7 @@ UsdCollectionAPI::ResolveCompleteMembershipExpression() const
         }
         
         TfToken collectionName { ref.name };
-        UsdPrim collectionPrim = ref.path.IsEmpty() ? GetPrim() :
+        UsdPrim collectionPrim = ref.path.IsEmpty() ? collection.GetPrim() :
             thisPrim.GetStage()->GetPrimAtPath(ref.path);
         
         UsdCollectionAPI refCollection =
@@ -607,16 +608,33 @@ UsdCollectionAPI::ResolveCompleteMembershipExpression() const
                     "substituting empty expression",
                     ref.path.GetAsString().c_str(),
                     thisExpr.GetText().c_str(),
-                    GetName().GetText(),
+                    collection.GetName().GetText(),
                     thisPrim.GetPath().GetAsString().c_str());
             return SdfPathExpression::Nothing();
         }
 
         // Get the referenced collection expr fully resolved, and insert that.
-        return refCollection.ResolveCompleteMembershipExpression();
+        const SdfPath path = refCollection.GetCollectionPath();
+        if (!active->insert(path).second) {
+            TF_WARN("Circular collection expression reference at <%s>", path.GetText());
+            return SdfPathExpression::Nothing();
+        }
+        auto result = _ResolveMembershipExpression(refCollection, active);
+        active->erase(path);
+        return result;
     };
 
     return thisExpr.ResolveReferences(resolveRefs);
+}
+
+SdfPathExpression
+UsdCollectionAPI::ResolveCompleteMembershipExpression() const
+{
+    SdfPathSet active;
+    if (GetPrim()) {
+        active.insert(GetCollectionPath());
+    }
+    return _ResolveMembershipExpression(*this, &active);
 }
 
 UsdCollectionMembershipQuery 
@@ -656,11 +674,27 @@ UsdCollectionAPI::ComputeMembershipQuery(
         });
 }
 
+struct UsdCollectionAPI::_MembershipCache {
+    std::map<SdfPath, UsdCollectionMembershipQuery> completed;
+    size_t cycles = 0;
+};
+
 void
 UsdCollectionAPI::_ComputeMembershipQueryImpl(
     UsdCollectionMembershipQuery *query,
     const SdfPathSet &chainedCollectionPaths,
     bool *foundCircularDependency) const
+{
+    _MembershipCache cache;
+    _ComputeMembershipQueryImpl(query, chainedCollectionPaths,
+                                foundCircularDependency, cache);
+}
+
+void
+UsdCollectionAPI::_ComputeMembershipQueryImpl(
+    UsdCollectionMembershipQuery *query,
+    const SdfPathSet &chainedCollectionPaths,
+    bool *foundCircularDependency, _MembershipCache &cache) const
 {
     if (!TF_VERIFY(query)) {
         return;
@@ -702,6 +736,7 @@ UsdCollectionAPI::_ComputeMembershipQueryImpl(
         // handle it specially.
         if (IsCollectionAPIPath(includedPath, &collectionName)) {
             if (chainedCollectionPaths.count(includedPath) > 0) {
+                ++cache.cycles;
                 if (foundCircularDependency) {
                     *foundCircularDependency = true;
                 } else {
@@ -741,11 +776,21 @@ UsdCollectionAPI::_ComputeMembershipQueryImpl(
             // 
             // Create a copy so we can add this collection to the list 
             // before calling ComputeMembershipQuery.
-            SdfPathSet seenCollectionPaths = chainedCollectionPaths;
-            seenCollectionPaths.insert(includedPath);
-            UsdCollectionMembershipQuery includedQuery;
-            includedCollection._ComputeMembershipQueryImpl(&includedQuery,
-                    seenCollectionPaths, foundCircularDependency);
+            UsdCollectionMembershipQuery localQuery;
+            auto cached = cache.completed.find(includedPath);
+            if (cached == cache.completed.end()) {
+                auto seen = chainedCollectionPaths;
+                seen.insert(includedPath);
+                const size_t before = cache.cycles;
+                includedCollection._ComputeMembershipQueryImpl(
+                    &localQuery, seen, foundCircularDependency, cache);
+                if (cache.cycles == before) {
+                    cached = cache.completed.emplace(
+                        includedPath, std::move(localQuery)).first;
+                }
+            }
+            const auto &includedQuery = cached == cache.completed.end()
+                ? localQuery : cached->second;
 
             const PathExpansionRuleMap& includedMap =
                 includedQuery.GetAsPathExpansionRuleMap();

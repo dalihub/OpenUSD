@@ -42,12 +42,11 @@ namespace {
     {
         SdrShaderNodePtrVec sdrNodes;
 
-        std::transform(nodeVec.begin(), nodeVec.end(),
-            std::back_inserter(sdrNodes),
-            [](NdrNodeConstPtr baseNode) {
-                return SdrShaderNodeConstPtr(baseNode);
+        for (NdrNodeConstPtr node : nodeVec) {
+            if (auto shader = NdrNodeToShaderNode(node)) {
+                sdrNodes.push_back(shader);
             }
-        );
+        }
 
         return sdrNodes;
     }

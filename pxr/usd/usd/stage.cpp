@@ -6146,6 +6146,12 @@ protected:
         // Try to read value from scene description.
         if (_GetValue(layer, specPath, fieldName, keyPath)) {
             // Try resolving the values in the dictionary.
+            if (array && !_IsHolding<VtArray<SdfPathExpression>>(_value)) {
+                return Usd_SetValue(_value, tmpExprs);
+            }
+            if (!array && !_IsHolding<SdfPathExpression>(_value)) {
+                return Usd_SetValue(_value, tmpExpr);
+            }
             if (_TryResolvePathExprs(_value, _object, node)) {
                 // Merge the resolved expr.
                 if (array) {
@@ -6201,6 +6207,14 @@ protected:
         if (_GetFallbackValue(primDef, propName, fieldName, keyPath)) {
             // Always done after reading fallback value.
             _done = true;
+            if (array && !_IsHolding<VtArray<SdfPathExpression>>(_value)) {
+                Usd_SetValue(_value, tmpExprs);
+                return;
+            }
+            if (!array && !_IsHolding<SdfPathExpression>(_value)) {
+                Usd_SetValue(_value, tmpExpr);
+                return;
+            }
             // No need to resolve a fallback value...
             // Merge the resolved expr.
             if (array) {

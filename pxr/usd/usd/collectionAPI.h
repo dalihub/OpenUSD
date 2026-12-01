@@ -660,6 +660,11 @@ private:
         UsdCollectionMembershipQuery *query,
         const SdfPathSet &chainedCollectionPaths,
         bool *foundCircularDependency=nullptr) const;
+    struct _MembershipCache;
+    void _ComputeMembershipQueryImpl(
+        UsdCollectionMembershipQuery *query,
+        const SdfPathSet &chainedCollectionPaths,
+        bool *foundCircularDependency, _MembershipCache &cache) const;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

@@ -431,8 +431,13 @@ static bool _GetEdgesFromPrim(const UsdGeomImageable &geom, const UsdTimeCode &t
 
     // Interpret edges from faces on the prim
     // Store edges in the form (lowIndex, highIndex)
-    int fviIndex = 0;
+    size_t fviIndex = 0;
     for (int count : faceVertexCounts) {
+        if (count <= 0 ||
+            static_cast<size_t>(count) > faceVertexIndices.size() - fviIndex) {
+            edgesOnPrim.clear();
+            return false;
+        }
         for (int i = 0; i < count - 1; ++i) {
             int pointA = faceVertexIndices[fviIndex];
             int pointB = faceVertexIndices[fviIndex + 1];
@@ -785,6 +790,9 @@ UsdGeomSubset::ValidateSubsets(
         }
 
         // Ensure that the indices are in the range [0, elementCount).
+        if (indicesInFamily.empty()) {
+            continue;
+        }
         if (elementCount > 0 && 
             static_cast<size_t>(*indicesInFamily.rbegin()) >= elementCount) {
             valid = false;
@@ -815,8 +823,10 @@ UsdGeomSubset::ValidateFamily(
     std::string * const reason)
 {
     if (!_ValidateGeomType(geom, elementType)) {
-        *reason += TfStringPrintf("Invalid geom type for elementType %s.\n", 
-                elementType.GetText());
+        if (reason) {
+            *reason += TfStringPrintf("Invalid geom type for elementType %s.\n",
+                                      elementType.GetText());
+        }
         return false;
     }
 

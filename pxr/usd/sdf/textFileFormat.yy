@@ -46,6 +46,7 @@
 
 #include "pxr/base/arch/errno.h"
 #include "pxr/base/tf/enum.h"
+#include "pxr/base/tf/envSetting.h"
 #include "pxr/base/tf/iterator.h"
 #include "pxr/base/tf/ostreamMethods.h"
 #include "pxr/base/tf/stringUtils.h"
@@ -56,6 +57,7 @@
 #include <boost/optional.hpp>
 #include <boost/variant.hpp>
 
+#include <climits>
 #include <functional>
 #include <sstream>
 #include <string>
@@ -223,11 +225,9 @@ static void
 _AppendVectorItem(const TfToken& key, const T& item,
                   Sdf_TextParserContext *context)
 {
-    std::vector<T> vec =
-        context->data->GetAs<std::vector<T> >(context->path, key);
-    vec.push_back(item);
-
-    context->data->Set(context->path, key, VtValue(vec));
+    context->MutateField<std::vector<T>>(key, [&](std::vector<T> &items) {
+        items.push_back(item);
+    });
 }
 
 inline static void
@@ -562,14 +562,6 @@ _PrimSetVariantSelection(Sdf_TextParserContext *context)
 {
     SdfVariantSelectionMap refVars;
 
-    // The previous parser implementation allowed multiple variant selection
-    // dictionaries in prim metadata to be merged, so we do the same here.
-    VtValue oldVars;
-    if (_HasField(
-            context->path, SdfFieldKeys->VariantSelection, &oldVars, context)) {
-        refVars = oldVars.Get<SdfVariantSelectionMap>();
-    }
-
     TF_FOR_ALL(it, context->currentDictionaries[0]) {
         if (!it->second.IsHolding<std::string>()) {
             Err(context, "variant name must be a string");
@@ -584,7 +576,12 @@ _PrimSetVariantSelection(Sdf_TextParserContext *context)
         }
     }
 
-    _SetField(context->path, SdfFieldKeys->VariantSelection, refVars, context);
+    context->MutateField<SdfVariantSelectionMap>(
+        SdfFieldKeys->VariantSelection, [&](SdfVariantSelectionMap &selections) {
+            for (auto &entry : refVars) {
+                selections[entry.first] = std::move(entry.second);
+            }
+        });
     context->currentDictionaries[0].clear();
 }
 
@@ -1557,7 +1554,7 @@ prim_stmt:
         } prim_stmt_int
     | TOK_DEF prim_type_name {
             context->specifier = SdfSpecifierDef;
-            context->typeName = TfToken($2.Get<std::string>());
+            context->typeName = TfToken(context->primTypeName);
         } prim_stmt_int
     | TOK_CLASS {
             context->specifier = SdfSpecifierClass;
@@ -1565,7 +1562,7 @@ prim_stmt:
         } prim_stmt_int
     | TOK_CLASS prim_type_name {
             context->specifier = SdfSpecifierClass;
-            context->typeName = TfToken($2.Get<std::string>());
+            context->typeName = TfToken(context->primTypeName);
         } prim_stmt_int
     | TOK_OVER {
             context->specifier = SdfSpecifierOver;
@@ -1573,7 +1570,7 @@ prim_stmt:
         } prim_stmt_int
     | TOK_OVER prim_type_name {
             context->specifier = SdfSpecifierOver;
-            context->typeName = TfToken($2.Get<std::string>());
+            context->typeName = TfToken(context->primTypeName);
         } prim_stmt_int
     | TOK_REORDER TOK_ROOTPRIMS '=' name_list {
             _SetField(
@@ -1584,11 +1581,11 @@ prim_stmt:
     ;
 
 /* need support for fully qualified python identifiers */
-prim_type_name : 
-    identifier  { $$ = $1; }
+prim_type_name :
+    identifier { context->primTypeName = $1.Get<std::string>(); }
     | prim_type_name '.' identifier { 
-            $$ = std::string( $1.Get<std::string>() + '.'
-                    + $3.Get<std::string>() ); 
+            context->primTypeName.push_back('.');
+            context->primTypeName += $3.Get<std::string>();
         }
     ;
 
@@ -2479,6 +2476,10 @@ time_sample_list_int:
 time_sample:
     extended_number ':' {
         context->timeSampleTime = $1.Get<double>();
+        if (std::isnan(context->timeSampleTime)) {
+            Err(context, "Invalid NaN time sample key");
+            YYABORT;
+        }
     } 
     typed_value {
         context->timeSamples[ context->timeSampleTime ] = context->currentValue;
@@ -2486,6 +2487,10 @@ time_sample:
 
     | extended_number ':' TOK_NONE {
         context->timeSampleTime = $1.Get<double>();
+        if (std::isnan(context->timeSampleTime)) {
+            Err(context, "Invalid NaN time sample key");
+            YYABORT;
+        }
         context->timeSamples[ context->timeSampleTime ] 
             = VtValue(SdfValueBlock());  
     }
@@ -3204,6 +3209,20 @@ static void _ReportParseError(Sdf_TextParserContext *context,
 // blocks of 8KB, which leads to O(n^2) behavior when trying to match strings
 // that are over this size. Giving flex a pre-filled buffer avoids this
 // behavior.
+TF_DEFINE_ENV_SETTING(SDF_TEXT_MAX_INPUT_MIB, 256,
+    "Maximum size of a text layer in MiB (also limited by the flex scanner).");
+
+static bool
+_CheckTextInputSize(size_t size, int limit = 0)
+{
+    if (size > INT_MAX - 2 ||
+        (limit > 0 && size > static_cast<uint64_t>(limit) * 1024 * 1024)) {
+        TF_RUNTIME_ERROR("Text layer exceeds the input size limit");
+        return false;
+    }
+    return true;
+}
+
 struct Sdf_MemoryFlexBuffer
 {
     Sdf_MemoryFlexBuffer(const Sdf_MemoryFlexBuffer&) = delete;
@@ -3235,12 +3254,20 @@ Sdf_MemoryFlexBuffer::Sdf_MemoryFlexBuffer(
     static const size_t paddingBytesRequired = 2;
 
     size_t size = asset->GetSize();
+    if (!_CheckTextInputSize(size, TfGetEnvSetting(SDF_TEXT_MAX_INPUT_MIB))) {
+        return;
+    }
     std::unique_ptr<char[]> buffer(new char[size + paddingBytesRequired]);
 
     if (asset->Read(buffer.get(), size, 0) != size) {
         TF_RUNTIME_ERROR("Failed to read asset contents @%s@: "
                          "an error occurred while reading",
                          name.c_str());
+        return;
+    }
+
+    if (memchr(buffer.get(), 0, size)) {
+        TF_RUNTIME_ERROR("Unexpected NUL byte in text layer @%s@", name.c_str());
         return;
     }
 
@@ -3346,6 +3373,9 @@ Sdf_ParseLayerFromString(
 
     TRACE_FUNCTION();
 
+    if (!_CheckTextInputSize(layerString.size())) {
+        return false;
+    }
     // Configure for input string.
     Sdf_TextParserContext context;
 

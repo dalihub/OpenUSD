@@ -38,6 +38,7 @@
 #include <io.h>
 #endif
 
+#include <cstdio>
 #include <string>
 #include <cerrno>
 
@@ -94,9 +95,23 @@ Tf_AtomicRenameFileOver(std::string const &srcFileName,
     if (stat(dstFileName.c_str(), &st) != -1) {
         fileMode = st.st_mode & DEFFILEMODE;
     } else {
+#if defined(ARCH_OS_LINUX)
+        // Reading procfs avoids changing the mask for other threads.
+        unsigned int mask = 077;
+        if (FILE* status = fopen("/proc/thread-self/status", "r")) {
+            char line[256];
+            while (fgets(line, sizeof(line), status)) {
+                if (sscanf(line, "Umask: %o", &mask) == 1) {
+                    break;
+                }
+            }
+            fclose(status);
+        }
+#else
         const mode_t mask = umask(0);
         umask(mask);
-        fileMode = DEFFILEMODE - mask;
+#endif
+        fileMode = DEFFILEMODE & ~mask;
     }
 
     if (chmod(srcFileName.c_str(), fileMode) != 0) {
@@ -179,7 +194,13 @@ Tf_CreateSiblingTempFile(std::string fileName,
     std::string tmpFilePrefix =
         TfStringGetBeforeSuffix(TfGetBaseName(realFilePath));
     std::string tmpFN;
+#if defined(ARCH_OS_WINDOWS)
     result = ArchMakeTmpFile(dirPath, tmpFilePrefix, &tmpFN);
+#else
+    // Keep staged content private until the replacement is committed.
+    tmpFN = dirPath + "/" + tmpFilePrefix + ".XXXXXX";
+    result = mkstemp(tmpFN.data());
+#endif
     if (result == -1) {
         *error = TfStringPrintf("Unable to create temporary file '%s': %s",
                                 tmpFN.c_str(),

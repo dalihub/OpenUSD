@@ -306,7 +306,7 @@ public:
                 if (popLevel) {
                     stateIter->Pop(popLevel);
                 }
-                return skip ? (++patternImplIter, SdfPredicateFunctionResult())
+                return skip ? (++patternImplIter, ++stateIter, SdfPredicateFunctionResult())
                     : (*patternImplIter++).Next(
                         obj, *stateIter++, _objToPath, _pathToObj);
             };

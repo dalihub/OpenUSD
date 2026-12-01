@@ -131,9 +131,8 @@ _TimeStampToChromeTraceValue(TraceEvent::TimeStamp t)
     return ArchTicksToNanoseconds(t)/1000.0;
 }
 
-// Recursively writes JSON objects representing call tree nodes to the array.
-static 
-void TraceEventTree_WriteToJsonArray(
+static
+void _WriteEventNode(
     const TraceEventNodeRefPtr &node,
     const int pid,
     const TraceThreadId& threadId,
@@ -207,9 +206,19 @@ void TraceEventTree_WriteToJsonArray(
         js.EndObject();
     }
 
-    // Recurse on the children
-    for (const TraceEventNodeRefPtr& c : node->GetChildrenRef()) {
-        TraceEventTree_WriteToJsonArray(c, pid, threadId, js);
+}
+
+static void
+TraceEventTree_WriteToJsonArray(const TraceEventNodeRefPtr &root, int pid,
+                                const TraceThreadId &threadId, JsWriter &js)
+{
+    std::vector<TraceEventNodeRefPtr> pending{root};
+    while (!pending.empty()) {
+        TraceEventNodeRefPtr node = std::move(pending.back());
+        pending.pop_back();
+        _WriteEventNode(node, pid, threadId, js);
+        const auto &children = node->GetChildrenRef();
+        pending.insert(pending.end(), children.rbegin(), children.rend());
     }
 }
 

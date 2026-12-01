@@ -299,16 +299,23 @@ _RecursiveComputeNodeGraphInterfaceInputConsumers(
 }
 
 static 
-void
+bool
 _ResolveConsumers(const UsdShadeInput &consumer, 
                    const UsdShadeNodeGraph::NodeGraphInputConsumersMap 
                         &nodeGraphInputConsumers,
-                   std::vector<UsdShadeInput> *resolvedConsumers) 
+                   SdfPathSet *visited, size_t *remainingRepeats,
+                   std::vector<UsdShadeInput> *resolvedConsumers)
 {
+    if (!visited->insert(consumer.GetAttr().GetPath()).second) {
+        if (*remainingRepeats == 0) {
+            return false;
+        }
+        --*remainingRepeats;
+    }
     UsdShadeNodeGraph consumerNodeGraph(consumer.GetAttr().GetPrim());
     if (!consumerNodeGraph) {
         resolvedConsumers->push_back(consumer);
-        return;
+        return true;
     }
 
     const auto &nodeGraphIt = nodeGraphInputConsumers.find(consumerNodeGraph);
@@ -321,8 +328,10 @@ _ResolveConsumers(const UsdShadeInput &consumer,
             const auto &consumers = inputIt->second;
             if (!consumers.empty()) {
                 for (const auto &nestedConsumer : consumers) {
-                    _ResolveConsumers(nestedConsumer, nodeGraphInputConsumers, 
-                                    resolvedConsumers);
+                    if (!_ResolveConsumers(nestedConsumer, nodeGraphInputConsumers,
+                                           visited, remainingRepeats, resolvedConsumers)) {
+                        return false;
+                    }
                 }
             } else {
                 // If the node-graph input has no consumers, then add it to 
@@ -333,6 +342,7 @@ _ResolveConsumers(const UsdShadeInput &consumer,
     } else {
         resolvedConsumers->push_back(consumer);
     }
+    return true;
 }
 
 UsdShadeNodeGraph::InterfaceInputConsumersMap 
@@ -355,17 +365,18 @@ UsdShadeNodeGraph::ComputeInterfaceInputConsumersMap(
         return result;
 
     InterfaceInputConsumersMap resolved;
+    size_t remainingRepeats = 65536;
     for (const auto &inputAndConsumers : result) {
         const std::vector<UsdShadeInput> &consumers = inputAndConsumers.second;
 
         std::vector<UsdShadeInput> resolvedConsumers;
+        SdfPathSet visited;
         for (const UsdShadeInput &consumer: consumers) {
-            std::vector<UsdShadeInput> nestedConsumers;
-            _ResolveConsumers(consumer, nodeGraphInputConsumers, 
-                              &nestedConsumers);
-
-            resolvedConsumers.insert(resolvedConsumers.end(), 
-                nestedConsumers.begin(), nestedConsumers.end());
+            if (!_ResolveConsumers(consumer, nodeGraphInputConsumers, &visited,
+                                   &remainingRepeats, &resolvedConsumers)) {
+                TF_WARN("Transitive input consumer traversal exceeded its repeat limit");
+                return {};
+            }
         }
 
         resolved[inputAndConsumers.first] = resolvedConsumers;

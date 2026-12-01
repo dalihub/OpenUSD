@@ -156,7 +156,7 @@ _DeriveClipInfo(const std::string& templateAssetPath,
                 const PcpLayerStackPtr& sourceLayerStack,
                 const size_t indexOfSourceLayer)
 {
-    if (stride <= 0) {
+    if (!std::isfinite(stride) || stride <= 0) {
         TF_WARN("Invalid %s %f for prim <%s>. %s must be greater than 0.", 
                 UsdClipsAPIInfoKeys->templateStride.GetText(), stride,
                 usdPrimPath.GetText(),
@@ -233,6 +233,19 @@ _DeriveClipInfo(const std::string& templateAssetPath,
         return;
     }
 
+    constexpr size_t promotion = 10000;
+    const double step = stride * promotion;
+    const double start = startTimeCode * promotion;
+    const double end = endTimeCode * promotion;
+    if (!std::isfinite(step) || !std::isfinite(start) || !std::isfinite(end) ||
+        !(start + step > start) || !(end + step > end) ||
+        startTimeCode < std::numeric_limits<int>::min() ||
+        endTimeCode > std::numeric_limits<int>::max()) {
+        TF_WARN("Invalid clip template time range or stride on <%s>",
+                usdPrimPath.GetText());
+        return;
+    }
+
     *clipTimes = VtVec2dArray();
     *clipActive = VtVec2dArray();
     *clipAssetPaths = VtArray<SdfAssetPath>();
@@ -248,7 +261,6 @@ _DeriveClipInfo(const std::string& templateAssetPath,
     // to ensure consistency when incrementing by a stride
     // that is fractional. This does have the possibility of
     // chopping of large values with fractional components.
-    constexpr size_t promotion = 10000;
     size_t clipActiveIndex = 0;
 
     // If we have an activeOffset, we author a knot on the front so users can query
@@ -261,9 +273,15 @@ _DeriveClipInfo(const std::string& templateAssetPath,
         (*clipTimes)->push_back(GfVec2d(clipTime, clipTime));
     }
 
-    for (double t = startTimeCode * promotion;
-                t <= endTimeCode*promotion; t += stride*promotion) {
-    
+    for (double t = start; t <= end; t += step) {
+        if (!(t + step > t)) {
+            clipTimes->reset();
+            clipActive->reset();
+            clipAssetPaths->reset();
+            TF_WARN("Clip template stride does not advance time");
+            return;
+        }
+
         const double clipTime = t/(double)promotion;
         auto timeString = _DeriveClipTimeString(clipTime, numIntegerHashes,
                                                 numDecimalHashes);
@@ -618,8 +636,9 @@ Usd_ComputeClipSetDefinitionsForPrimIndex(
                     out.sourceLayerStack,
                     out.indexOfLayerWhereAssetPathsFound);
 
-                auto sourceLayer = out.sourceLayerStack->GetLayers()[
-                    out.indexOfLayerWhereAssetPathsFound];
+                if (!out.clipTimes || !out.clipActive) {
+                    continue;
+                }
 
                 // Apply layer offsets to clipActive and clipTimes afterwards
                 // so that they don't affect the derived asset paths. Consumers

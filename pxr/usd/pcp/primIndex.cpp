@@ -1776,6 +1776,17 @@ _AddArc(
         // to decide what the strongest variant selection is.
         const bool evaluateVariants = false;
 
+        unsigned depth = 0;
+        for (auto *f = indexer->previousFrame; f; f = f->previousFrame) {
+            if (++depth >= 128) {
+                auto err = PcpErrorCapacityExceeded::New(
+                    PcpErrorType_ArcCapacityExceeded);
+                err->rootSite = indexer->rootSite;
+                indexer->RecordError(err);
+                return PcpNodeRef();
+            }
+        }
+
         // Provide a linkage across recursive calls to the indexer.
         PcpPrimIndex_StackFrame
             frame(site, parent, &newArc, indexer->previousFrame,

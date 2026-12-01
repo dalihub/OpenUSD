@@ -256,7 +256,8 @@ _FindOrCreate(Table &table,
     if (iresult.second) {
         // There was no entry in the table, check for validity, and back out the
         // insertion if it's invalid.
-        if (ARCH_UNLIKELY(!isValid())) {
+        if (ARCH_UNLIKELY(!isValid() ||
+                (parent && parent->GetElementCount() == UINT16_MAX))) {
             mapAndMutex.map.erase(iresult.first);
             return typename Table::NodeHandle();
         }

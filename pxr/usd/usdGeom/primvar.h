@@ -859,23 +859,26 @@ UsdGeomPrimvar::_ComputeFlattenedHelper(const VtArray<ScalarType> &authored,
                                         VtArray<ScalarType> *value,
                                         std::string *errString)
 {
-    TF_VERIFY(elementSize >= 1);
-    value->resize(indices.size() * elementSize);
-    bool success = true;
+    if (!TF_VERIFY(elementSize >= 1)) {
+        return false;
+    }
+    const size_t groupSize = static_cast<size_t>(elementSize);
+    const size_t numGroups = authored.size() / groupSize;
+    if (indices.size() > value->max_size() / groupSize) {
+        if (errString) {
+            *errString = "Flattened primvar exceeds maximum array size.";
+        }
+        return false;
+    }
 
+    size_t invalidCount = 0;
     std::vector<size_t> invalidIndexPositions;
     for (size_t i=0; i < indices.size(); i++) {
-        if (indices[i] < 0 || static_cast<size_t>((indices[i] + 1) * elementSize) > authored.size()) {
-            invalidIndexPositions.push_back(i);
-            success = false;
-            continue;
-        }
-
-        const size_t indicesIdx = indices[i] * elementSize;
-        const size_t valuesIdx = i * elementSize;
-        for (size_t j=0; j < static_cast<size_t>(elementSize); j++) {
-            size_t index = indicesIdx + j;
-            (*value)[valuesIdx + j] = authored[index];
+        if (indices[i] < 0 || static_cast<size_t>(indices[i]) >= numGroups) {
+            ++invalidCount;
+            if (invalidIndexPositions.size() < 5) {
+                invalidIndexPositions.push_back(i);
+            }
         }
     }
 
@@ -883,26 +886,35 @@ UsdGeomPrimvar::_ComputeFlattenedHelper(const VtArray<ScalarType> &authored,
         *errString = TfStringPrintf(
             "Found %ld invalid indices into authored array of size %ld with" 
             " element size of %i:", 
-            invalidIndexPositions.size(), 
+            invalidCount,
             authored.size(), elementSize);
 
         // Print a maximum of 5 invalid index positions.
-        size_t numElementsToPrint = std::min(invalidIndexPositions.size(), 
-                                             size_t(5));
-        for (size_t i = 0; i < numElementsToPrint ; ++i) {
+        for (size_t i = 0; i < invalidIndexPositions.size(); ++i) {
             int invalidIndex = indices[invalidIndexPositions[i]];
-            int authoredStartIndex = invalidIndex * elementSize;
+            long long authoredStartIndex = static_cast<long long>(invalidIndex) * elementSize;
 
             *errString += TfStringPrintf(
             "\n\t Invalid index %i at position %ld refers to %s of the"
             " authored array, which is out of bounds", 
             invalidIndex,
             invalidIndexPositions[i],
-            elementSize == 1 ? TfStringPrintf("index %i", authoredStartIndex).c_str() 
-            : TfStringPrintf("indices [%i,...,%i]", authoredStartIndex, authoredStartIndex + elementSize - 1).c_str());
+            elementSize == 1 ? TfStringPrintf("index %lld", authoredStartIndex).c_str()
+            : TfStringPrintf("indices [%lld,...,%lld]", authoredStartIndex, authoredStartIndex + elementSize - 1).c_str());
         }
     }
-    return success;
+    if (invalidCount) {
+        return false;
+    }
+
+    value->resize(indices.size() * groupSize);
+    for (size_t i = 0; i < indices.size(); ++i) {
+        const size_t start = static_cast<size_t>(indices[i]) * groupSize;
+        for (size_t j = 0; j < groupSize; ++j) {
+            (*value)[i * groupSize + j] = authored[start + j];
+        }
+    }
+    return true;
 }
 
 

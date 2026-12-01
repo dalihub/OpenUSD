@@ -230,12 +230,14 @@ _ValidateClipFields(
     // Each Vec2d in the 'clipActive' array is a (start frame, clip index)
     // tuple. Ensure the clip index points to a valid clip.
     for (const auto& startFrameAndClipIndex : clipActive) {
-        if (startFrameAndClipIndex[1] < 0 ||
+        if (!std::isfinite(startFrameAndClipIndex[0]) ||
+            !std::isfinite(startFrameAndClipIndex[1]) ||
+            startFrameAndClipIndex[1] < 0 ||
             startFrameAndClipIndex[1] >= numClips) {
 
             *errMsg = TfStringPrintf(
-                "Invalid clip index %d in '%s'", 
-                (int)startFrameAndClipIndex[1],
+                "Invalid clip activation (%g, %g) in '%s'",
+                startFrameAndClipIndex[0], startFrameAndClipIndex[1],
                 UsdClipsAPIInfoKeys->active.GetText());
             return false;
         }
@@ -268,6 +270,11 @@ _ValidateClipFields(
         typedef std::unordered_map<double, int> _StageTimesMap;
         _StageTimesMap stageTimesMap;
         for (const auto& stageTimeAndClipTime : *clipTimes) {
+            if (!std::isfinite(stageTimeAndClipTime[0]) ||
+                !std::isfinite(stageTimeAndClipTime[1])) {
+                *errMsg = "Invalid non-finite clip time mapping";
+                return false;
+            }
             int& numSeen = stageTimesMap.emplace(
                 stageTimeAndClipTime[0], 0).first->second;
             numSeen += 1;

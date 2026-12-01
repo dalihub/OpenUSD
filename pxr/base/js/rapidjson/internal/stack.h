@@ -15,6 +15,7 @@
 #ifndef RAPIDJSON_INTERNAL_STACK_H_
 #define RAPIDJSON_INTERNAL_STACK_H_
 
+#include <limits>
 #include "../allocators.h"
 #include "swap.h"
 #include <cstddef>
@@ -115,7 +116,7 @@ public:
     template<typename T>
     RAPIDJSON_FORCEINLINE void Reserve(size_t count = 1) {
          // Expand the stack if needed
-        if (RAPIDJSON_UNLIKELY(static_cast<std::ptrdiff_t>(sizeof(T) * count) > (stackEnd_ - stackTop_)))
+        if (RAPIDJSON_UNLIKELY(count > static_cast<size_t>(stackEnd_ - stackTop_) / sizeof(T)))
             Expand<T>(count);
     }
 
@@ -181,6 +182,8 @@ public:
 private:
     template<typename T>
     void Expand(size_t count) {
+        if (count > (static_cast<size_t>((std::numeric_limits<std::ptrdiff_t>::max)()) - GetSize()) / sizeof(T))
+            throw std::bad_alloc();
         // Only expand the capacity if the current stack exists. Otherwise just create a stack with initial capacity.
         size_t newCapacity;
         if (stack_ == 0) {
@@ -200,7 +203,10 @@ private:
 
     void Resize(size_t newCapacity) {
         const size_t size = GetSize();  // Backup the current size
-        stack_ = static_cast<char*>(allocator_->Realloc(stack_, GetCapacity(), newCapacity));
+        char* storage = static_cast<char*>(allocator_->Realloc(stack_, GetCapacity(), newCapacity));
+        if (!storage && newCapacity)
+            throw std::bad_alloc();
+        stack_ = storage;
         stackTop_ = stack_ + size;
         stackEnd_ = stack_ + newCapacity;
     }

@@ -239,6 +239,7 @@ private:
         const SdfLayer::FileFormatArguments & layerArgs,
         const std::string & sessionOwner,
         const Pcp_MutedLayers & mutedLayers,
+        size_t layerLimit,
         SdfLayerHandleSet *seenLayers,
         PcpErrorVector *errors);
 

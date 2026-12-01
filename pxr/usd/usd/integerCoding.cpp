@@ -178,7 +178,7 @@ _GetEncodedBufferSize(size_t numInts)
     // Calculate encoded integer size.
     return numInts ?
         /* commonValue */ (sizeof(Int)) +
-        /* numCodesBytes */ ((numInts * 2 + 7) / 8) +
+        /* numCodesBytes */ (numInts / 4 + (numInts % 4 != 0)) +
         /* maxIntBytes */ (numInts * sizeof(Int))
         : 0;
 }
@@ -318,7 +318,7 @@ _EncodeIntegers(Int const *begin, size_t numInts, char *output)
     // Write most common value.
     char *p = _WriteBits(output, commonValue);
     char *codesOut = p;
-    char *vintsOut = p + (numInts * 2 + 7) / 8;
+    char *vintsOut = p + numInts / 4 + (numInts % 4 != 0);
 
     Int const *cur = begin;
     SInt prevVal = 0;
@@ -346,7 +346,7 @@ size_t _DecodeIntegers(char const *data, size_t numInts, Int *result)
 
     auto commonValue = _ReadBits<SInt>(data);
 
-    size_t numCodesBytes = (numInts * 2 + 7) / 8;
+    size_t numCodesBytes = numInts / 4 + (numInts % 4 != 0);
     char const *codesIn = data;
     char const *vintsIn = data + numCodesBytes;
 
@@ -401,8 +401,25 @@ size_t _DecompressIntegers(char const *compressed, size_t compressedSize,
     size_t decompSz = TfFastCompression::DecompressFromBuffer(
         compressed, workingSpace, compressedSize, workingSpaceSize);
 
-    if (decompSz == 0)
+    const size_t codesSize = numInts / 4 + (numInts % 4 != 0);
+    if (!numInts || decompSz < sizeof(Int) ||
+        codesSize > decompSz - sizeof(Int)) {
         return 0;
+    }
+    size_t remaining = decompSz - sizeof(Int) - codesSize;
+    const auto *codes = reinterpret_cast<const unsigned char*>(
+        workingSpace + sizeof(Int));
+    const size_t widths[] = {0, sizeof(typename _SmallTypes<Int>::SmallInt),
+                             sizeof(typename _SmallTypes<Int>::MediumInt),
+                             sizeof(Int)};
+    for (size_t i = 0; i < numInts; ++i) {
+        const size_t width = widths[(codes[i / 4] >> (2 * (i % 4))) & 3];
+        if (width > remaining) {
+            TF_RUNTIME_ERROR("Truncated compressed integer payload");
+            return 0;
+        }
+        remaining -= width;
+    }
 
     return _DecodeIntegers(workingSpace, numInts, ints);
 }

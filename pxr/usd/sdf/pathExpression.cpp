@@ -381,6 +381,15 @@ SdfPathExpression::ComposeOver(SdfPathExpression const &weaker) &&
         *this = weaker;
         return std::move(*this);
     }
+    const size_t substitutions = std::count_if(_refs.begin(), _refs.end(),
+        [](const ExpressionReference &ref) { return ref.name == "_"; });
+    constexpr size_t maxExpandedOps = 1024 * 1024;
+    if (substitutions > 1 &&
+        weaker._ops.size() > (maxExpandedOps -
+            std::min(maxExpandedOps, _ops.size())) / substitutions) {
+        TF_RUNTIME_ERROR("Composed path expression exceeds expansion limit");
+        return Nothing();
+    }
     auto resolve = [&weaker](ExpressionReference const &ref) {
         return ref.name == "_" ? weaker : SdfPathExpression::MakeAtom(ref);
     };
@@ -662,6 +671,29 @@ struct Sdf_PathExprBuilder
     }
 
 private:
+    struct _Pending {
+        SdfPathExpression expr;
+        // Right subtrees precede the left subtree in the encoded operations.
+        // Accumulate that prefix backwards until the group is complete.
+        std::vector<SdfPathExpression::Op> prefix;
+
+        _Pending(SdfPathExpression value) : expr(std::move(value)) {}
+        SdfPathExpression Finish() {
+            if (!prefix.empty()) {
+                std::reverse(prefix.begin(), prefix.end());
+                prefix.insert(prefix.end(), expr._ops.begin(), expr._ops.end());
+                expr._ops = std::move(prefix);
+            }
+            return std::move(expr);
+        }
+
+        bool IsConstant() const {
+            return prefix.empty() &&
+                (expr == SdfPathExpression::Nothing() ||
+                 expr == SdfPathExpression::Everything());
+        }
+    };
+
     struct _Stack {
 
         void PushOp(SdfPathExpression::Op op) {
@@ -692,7 +724,7 @@ private:
             while (!opStack.empty()) {
                 _Reduce();
             }
-            SdfPathExpression ret = std::move(exprStack.back());
+            SdfPathExpression ret = exprStack.back().Finish();
             exprStack.clear();
             return ret;
         }
@@ -701,28 +733,47 @@ private:
         void _Reduce() {
             SdfPathExpression::Op op = opStack.back();
             opStack.pop_back();
-            SdfPathExpression right = std::move(exprStack.back());
-            exprStack.pop_back();
-
             if (op == SdfPathExpression::Complement) {
-                // Complement is the only unary op.
-                exprStack.push_back(
-                    SdfPathExpression::MakeComplement(std::move(right)));
+                auto &arg = exprStack.back();
+                arg.expr = SdfPathExpression::MakeComplement(std::move(arg.expr));
+                return;
             }
-            else {
-                // All other ops are all binary.
-                SdfPathExpression left = std::move(exprStack.back());
-                exprStack.pop_back();
-                exprStack.push_back(
-                    SdfPathExpression::MakeOp(
-                        op, std::move(left), std::move(right))
-                    );
+            auto right = exprStack.back().Finish();
+            exprStack.pop_back();
+            auto &left = exprStack.back();
+            if (right == SdfPathExpression::Nothing()) {
+                if (op == SdfPathExpression::Intersection) {
+                    left = _Pending(std::move(right));
+                }
+                return;
             }
+            if (right == SdfPathExpression::Everything()) {
+                if (op == SdfPathExpression::Difference) {
+                    left = _Pending(SdfPathExpression::Nothing());
+                } else if (op != SdfPathExpression::Intersection) {
+                    left = _Pending(std::move(right));
+                }
+                return;
+            }
+            if (left.IsConstant()) {
+                left = _Pending(SdfPathExpression::MakeOp(
+                    op, left.Finish(), std::move(right)));
+                return;
+            }
+            left.prefix.insert(left.prefix.end(),
+                               right._ops.rbegin(), right._ops.rend());
+            left.expr._ops.push_back(op);
+            left.expr._refs.insert(left.expr._refs.end(),
+                make_move_iterator(right._refs.begin()),
+                make_move_iterator(right._refs.end()));
+            left.expr._patterns.insert(left.expr._patterns.end(),
+                make_move_iterator(right._patterns.begin()),
+                make_move_iterator(right._patterns.end()));
         }                
         
         // Working space.
         std::vector<SdfPathExpression::Op> opStack;
-        std::vector<SdfPathExpression> exprStack;
+        std::vector<_Pending> exprStack;
     };
 
     std::vector<_Stack> _stacks;
@@ -941,7 +992,7 @@ struct PathExprAtom
     : sor<
     ExpressionReference,
     PathPattern,
-    if_must<PathExprOpenGroup, OptSpaced<PathExpr>, PathExprCloseGroup>
+    if_must<PathExprOpenGroup, OptSpaced<Sdf_NestedRule<PathExpr>>, PathExprCloseGroup>
     >
 {};
 
@@ -958,7 +1009,8 @@ struct PathOperator : sor<OptSpaced<PathSetUnion>,
                           OptSpaced<PathSetDifference>,
                           PathSetImpliedUnion> {};
 
-struct PathExpr : LookaheadList<PathFactor, PathOperator> {};
+struct PathExpr : seq<PathFactor, star<at<PathOperator, not_at<sor<blank, one<')'>, eof>>>,
+    PathOperator, PathFactor>> {};
 
 ////////////////////////////////////////////////////////////////////////
 

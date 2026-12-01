@@ -573,7 +573,7 @@ _GetCurveRange( const TsSpline & val, double startTime, double endTime )
 std::pair<VtValue, VtValue>
 Ts_GetRange( const TsSpline & val, TsTime startTime, TsTime endTime )
 {
-    if (startTime > endTime) {
+    if (!(startTime <= endTime)) {
         TF_CODING_ERROR("invalid interval (start > end)");
         return std::make_pair(VtValue(), VtValue());
     }
@@ -734,6 +734,12 @@ _SampleBezier( const TsTime timeBezier[4], const T valueBezier[4],
         _SubdivideBezier(valueBezier, rightValue, 0.5, false);
         _SubdivideBezier(timeBezier,  rightTime,  0.5, false);
 
+        // Subdivision must advance strictly inside the current time interval.
+        if (!(leftTime[3] > timeBezier[0] && leftTime[3] < timeBezier[3])) {
+            samples.push_back(TsValueSample(timeBezier[0], VtValue(valueBezier[0]),
+                                            timeBezier[3], VtValue(valueBezier[3])));
+            return;
+        }
         // Recurse
         _SampleBezier(leftTime, leftValue, startTime, endTime,
                 timeScale, valueScale, tolerance, samples);

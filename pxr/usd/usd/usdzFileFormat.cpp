@@ -37,6 +37,7 @@
 
 #include "pxr/base/tf/registryManager.h"
 #include "pxr/base/tf/type.h"
+#include "pxr/base/tf/scoped.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -67,6 +68,8 @@ UsdUsdzFileFormat::IsPackage() const
 
 namespace
 {
+
+thread_local unsigned _rootPackageDepth = 0;
 
 std::string
 _GetFirstFileInZipFile(const std::string& zipFilePath)
@@ -109,10 +112,11 @@ UsdUsdzFileFormat::CanRead(const std::string& filePath) const
 
     const SdfFileFormatConstPtr packagedFileFormat = 
         SdfFileFormat::FindByExtension(firstFile);
-    if (!packagedFileFormat) {
+    if (!packagedFileFormat || _rootPackageDepth >= 32) {
         return false;
     }
 
+    TfScopedVar<unsigned> depth(_rootPackageDepth, _rootPackageDepth + 1);
     const std::string packageRelativePath = 
         ArJoinPackageRelativePath(filePath, firstFile);
     return packagedFileFormat->CanRead(packageRelativePath);
@@ -165,10 +169,11 @@ UsdUsdzFileFormat::_ReadHelper(
 
     const SdfFileFormatConstPtr packagedFileFormat = 
         SdfFileFormat::FindByExtension(firstFile);
-    if (!packagedFileFormat) {
+    if (!packagedFileFormat || _rootPackageDepth >= 32) {
         return false;
     }
 
+    TfScopedVar<unsigned> depth(_rootPackageDepth, _rootPackageDepth + 1);
     const std::string packageRelativePath = 
         ArJoinPackageRelativePath(resolvedPath, firstFile);
     return Detached ?

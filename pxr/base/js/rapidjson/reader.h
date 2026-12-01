@@ -951,7 +951,7 @@ private:
         StackStream& operator=(const StackStream&);
 
         internal::Stack<StackAllocator>& stack_;
-        SizeType length_;
+        size_t length_;
     };
 
     // Parse string and generate String event. Different code paths for kParseInsituFlag.
@@ -969,7 +969,8 @@ private:
             ParseStringToStream<parseFlags, SourceEncoding, SourceEncoding>(s, s);
             RAPIDJSON_PARSE_ERROR_EARLY_RETURN_VOID;
             size_t length = s.PutEnd(head) - 1;
-            RAPIDJSON_ASSERT(length <= 0xFFFFFFFF);
+            if (length > (std::numeric_limits<SizeType>::max)())
+                RAPIDJSON_PARSE_ERROR(kParseErrorTermination, s.Tell());
             const typename TargetEncoding::Ch* const str = reinterpret_cast<typename TargetEncoding::Ch*>(head);
             success = (isKey ? handler.Key(str, SizeType(length), false) : handler.String(str, SizeType(length), false));
         }
@@ -977,7 +978,10 @@ private:
             StackStream<typename TargetEncoding::Ch> stackStream(stack_);
             ParseStringToStream<parseFlags, SourceEncoding, TargetEncoding>(s, stackStream);
             RAPIDJSON_PARSE_ERROR_EARLY_RETURN_VOID;
-            SizeType length = static_cast<SizeType>(stackStream.Length()) - 1;
+            const size_t decodedLength = stackStream.Length() - 1;
+            if (decodedLength > (std::numeric_limits<SizeType>::max)())
+                RAPIDJSON_PARSE_ERROR(kParseErrorTermination, s.Tell());
+            SizeType length = static_cast<SizeType>(decodedLength);
             const typename TargetEncoding::Ch* const str = stackStream.Pop();
             success = (isKey ? handler.Key(str, length, true) : handler.String(str, length, true));
         }

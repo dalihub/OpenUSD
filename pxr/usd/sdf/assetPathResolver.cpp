@@ -449,7 +449,16 @@ Sdf_GetExtension(
         // allows clients to create anonymous layers using tags that
         // match their asset path scheme and retrieve the extension
         // via ArResolver.
-        return Sdf_GetExtension(Sdf_GetAnonLayerDisplayName(assetPath));
+        size_t pos = 0;
+        const std::string &prefix = _Tokens->AnonLayerPrefix.GetString();
+        do {
+            const size_t colon = assetPath.find(':', pos + prefix.size());
+            if (colon == string::npos) {
+                return {};
+            }
+            pos = colon + 1;
+        } while (assetPath.compare(pos, prefix.size(), prefix) == 0);
+        return Sdf_GetExtension(assetPath.substr(pos));
     }
 
     // XXX: If the asset path is a dot file (e.g. ".sdf"), we append

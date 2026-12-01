@@ -33,6 +33,8 @@
 #include "pxr/base/tf/token.h"
 #include "pxr/base/vt/value.h"
 
+#include <memory>
+#include <unordered_map>
 #include <vector>
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -151,6 +153,8 @@ protected:
     virtual void _VisitSpecs(SdfAbstractDataSpecVisitor* visitor) const;
 
 private:
+    friend class Sdf_TextParserContext;
+
     const VtValue* _GetSpecTypeAndFieldValue(const SdfPath& path,
                                              const TfToken& field,
                                              SdfSpecType* specType) const;
@@ -169,9 +173,19 @@ private:
     typedef std::pair<TfToken, VtValue> _FieldValuePair;
     struct _SpecData {
         _SpecData() : specType(SdfSpecTypeUnknown) {}
+        _SpecData(const _SpecData &other)
+            : specType(other.specType), fields(other.fields) {
+            if (other.index) {
+                Reindex();
+            }
+        }
         
         SdfSpecType specType;
         std::vector<_FieldValuePair> fields;
+        using FieldIndex = std::unordered_map<TfToken, size_t, TfToken::HashFunctor>;
+        std::unique_ptr<FieldIndex> index;
+        size_t Find(const TfToken &field) const;
+        void Reindex();
     };
 
     // Hashtable storing _SpecData.

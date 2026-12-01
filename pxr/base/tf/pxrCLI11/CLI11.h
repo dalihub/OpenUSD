@@ -2326,7 +2326,9 @@ tuple_type_conversion(std::vector<std::string> &strings, AssignTo &output) {
 
     std::size_t index{subtype_count_min<ConvertTo>::value};
     const std::size_t mx_count{subtype_count<ConvertTo>::value};
-    const std::size_t mx{(std::max)(mx_count, strings.size())};
+    if(index > strings.size())
+        return false;
+    const std::size_t mx{(std::min)(mx_count, strings.size())};
 
     while(index < mx) {
         if(is_separator(strings[index])) {
@@ -2336,7 +2338,9 @@ tuple_type_conversion(std::vector<std::string> &strings, AssignTo &output) {
     }
     bool retval = lexical_conversion<AssignTo, ConvertTo>(
         std::vector<std::string>(strings.begin(), strings.begin() + static_cast<std::ptrdiff_t>(index)), output);
-    strings.erase(strings.begin(), strings.begin() + static_cast<std::ptrdiff_t>(index) + 1);
+    if(index < strings.size() && is_separator(strings[index]))
+        ++index;
+    strings.erase(strings.begin(), strings.begin() + static_cast<std::ptrdiff_t>(index));
     return retval;
 }
 
@@ -9161,6 +9165,7 @@ inline std::vector<ConfigItem> ConfigBase::from_config(std::istream &input) cons
     bool isDefaultArray = (arrayStart == '[' && arrayEnd == ']' && arraySeparator == ',');
     bool isINIArray = (arrayStart == '\0' || arrayStart == ' ') && arrayStart == arrayEnd;
     bool inSection{false};
+    bool skipSection{false};
     char aStart = (isINIArray) ? '[' : arrayStart;
     char aEnd = (isINIArray) ? ']' : arrayEnd;
     char aSep = (isINIArray && arraySeparator == ' ') ? ',' : arraySeparator;
@@ -9176,7 +9181,7 @@ inline std::vector<ConfigItem> ConfigBase::from_config(std::istream &input) cons
             continue;
         }
         if(line.front() == '[' && line.back() == ']') {
-            if(currentSection != "default") {
+            if(!skipSection && currentSection != "default") {
                 // insert a section end which is just an empty items_buffer
                 output.emplace_back();
                 output.back().parents = detail::generate_parents(currentSection, name, parentSeparatorChar);
@@ -9187,9 +9192,11 @@ inline std::vector<ConfigItem> ConfigBase::from_config(std::istream &input) cons
             if(currentSection.size() > 1 && currentSection.front() == '[' && currentSection.back() == ']') {
                 currentSection = currentSection.substr(1, currentSection.size() - 2);
             }
+            skipSection = detail::to_lower(currentSection) != "default" &&
+                detail::generate_parents(currentSection, name, parentSeparatorChar).size() > maximumLayers;
             if(detail::to_lower(currentSection) == "default") {
                 currentSection = "default";
-            } else {
+            } else if(!skipSection) {
                 detail::checkParentSegments(output, currentSection, parentSeparatorChar);
             }
             inSection = false;
@@ -9199,6 +9206,10 @@ inline std::vector<ConfigItem> ConfigBase::from_config(std::istream &input) cons
                 currentSectionIndex = 0;
                 previousSection = currentSection;
             }
+            continue;
+        }
+
+        if(skipSection) {
             continue;
         }
 
@@ -9271,7 +9282,7 @@ inline std::vector<ConfigItem> ConfigBase::from_config(std::istream &input) cons
             output.back().inputs = std::move(items_buffer);
         }
     }
-    if(currentSection != "default") {
+    if(!skipSection && currentSection != "default") {
         // insert a section end which is just an empty items_buffer
         std::string ename;
         output.emplace_back();

@@ -4713,10 +4713,16 @@ SdfLayer::_WriteToFile(const string & newFileName,
     if (newFileName.empty())
         return false;
         
-    if ((newFileName == GetRealPath()) && !PermissionToSave()) {
-        TF_RUNTIME_ERROR("Cannot save layer @%s@, saving not allowed", 
-                    newFileName.c_str());
-        return false;
+    if (!PermissionToSave()) {
+        const std::string &source = GetRealPath();
+        const std::string destination = source.empty() || source == newFileName
+            ? std::string() : TfRealPath(newFileName);
+        if (newFileName == source ||
+            (!destination.empty() && destination == TfRealPath(source))) {
+            TF_RUNTIME_ERROR("Cannot save layer @%s@, saving not allowed",
+                             newFileName.c_str());
+            return false;
+        }
     }
 
     // If a file format was explicitly provided, use that regardless of the 

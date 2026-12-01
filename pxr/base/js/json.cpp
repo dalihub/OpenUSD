@@ -96,9 +96,10 @@ struct _InputHandler : public rj::BaseReaderHandler<rj::UTF8<>, _InputHandler>
         return true;
     }
     bool StartObject() {
-        return true;
+        return ++depth <= maxDepth;
     }
     bool EndObject(rj::SizeType memberCount) {
+        --depth;
         const size_t kstart = keys.size() - memberCount;
         const size_t vstart = values.size() - memberCount;
 
@@ -116,10 +117,11 @@ struct _InputHandler : public rj::BaseReaderHandler<rj::UTF8<>, _InputHandler>
         values.emplace_back(std::move(object));
         return true;
     }
-    bool BeginArray() {
-        return true;
+    bool StartArray() {
+        return ++depth <= maxDepth;
     }
     bool EndArray(rj::SizeType elementCount) {
+        --depth;
         std::vector<JsValue> valueArray(
             values.end() - elementCount, values.end());
         values.resize(values.size() - elementCount);
@@ -128,6 +130,9 @@ struct _InputHandler : public rj::BaseReaderHandler<rj::UTF8<>, _InputHandler>
     }
 
 public:
+    // Bound the nesting of the JsValue tree, including later destruction.
+    static constexpr size_t maxDepth = 512;
+    size_t depth = 0;
     std::vector<JsObject::key_type> keys;
     std::vector<JsObject::mapped_type> values;
 };
@@ -256,7 +261,7 @@ JsParseString(
     rj::StringStream ss(data.c_str());
     // Need Full precision flag to round trip double values correctly.
     rj::ParseResult result =
-        reader.Parse<rj::kParseFullPrecisionFlag|rj::kParseStopWhenDoneFlag>(
+        reader.Parse<rj::kParseFullPrecisionFlag|rj::kParseStopWhenDoneFlag|rj::kParseIterativeFlag>(
             ss, handler);
 
     if (!result) {

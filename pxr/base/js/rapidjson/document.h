@@ -2448,7 +2448,11 @@ private:
         } else {
             data_.f.flags = kCopyStringFlag;
             data_.s.length = s.length;
-            str = static_cast<Ch *>(allocator.Malloc((s.length + 1) * sizeof(Ch)));
+            if (s.length >= (std::numeric_limits<size_t>::max)() / sizeof(Ch))
+                throw std::bad_alloc();
+            str = static_cast<Ch *>(allocator.Malloc((static_cast<size_t>(s.length) + 1) * sizeof(Ch)));
+            if (!str)
+                throw std::bad_alloc();
             SetStringPointer(str);
         }
         std::memcpy(str, s, s.length * sizeof(Ch));

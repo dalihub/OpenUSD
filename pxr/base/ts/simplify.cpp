@@ -642,11 +642,18 @@ void TsSimplifySpline(TsSpline* spline,
 
     // Compute the spline at every frame in 'valsInterval' for error
     // calculation; remember the range
+    if (!(valsInterval.GetMin() + 1.0 > valsInterval.GetMin()) ||
+        !(valsInterval.GetMax() + 1.0 > valsInterval.GetMax())) {
+        return;
+    }
     std::vector<double> vals;
     double minVal =  DBL_MAX;
     double maxVal = -DBL_MAX;
     for (double t = valsInterval.GetMin(); t <= valsInterval.GetMax(); 
             t += 1.0) {
+        if (!(t + 1.0 > t)) {
+            return;
+        }
         double v = splineCopy.Eval(t).Get<double>();
         if (v > maxVal)
             maxVal = v;
@@ -990,8 +997,16 @@ void TsResampleSpline(TsSpline* spline,
     // Sample in all intervals by adding keyframes on every frame.
     TF_FOR_ALL(it, intervals)
     {
-        for (double t = it->GetMin(); t <= it->GetMax(); ++t)
+        if (!(it->GetMin() + 1.0 > it->GetMin()) ||
+            !(it->GetMax() + 1.0 > it->GetMax())) {
+            return;
+        }
+        for (double t = it->GetMin(); t <= it->GetMax(); ++t) {
+            if (!(t + 1.0 > t)) {
+                return;
+            }
             splineCopy.Breakdown(t, TsKnotBezier, false, 0.33);
+        }
     }
 
     *spline = splineCopy;
